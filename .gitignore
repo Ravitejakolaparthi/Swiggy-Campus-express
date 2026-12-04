@@ -1,0 +1,9 @@
+node_modules/
+dist/
+.data/
+.env*
+*.log
+outputs/
+.sites-runtime/
+.openai/hosting.json
+

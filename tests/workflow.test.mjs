@@ -1,0 +1,548 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+import { readFileSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { randomUUID } from "node:crypto";
+import app from "../dist/server/index.js";
+test("Shared campus lunch workflow", async (t) => {
+  const folder = mkdtempSync(join(tmpdir(), "campus-e2e-"));
+  const file = join(folder, "workflow.sqlite");
+  let sql = new DatabaseSync(file);
+  sql.exec("PRAGMA foreign_keys=ON");
+  sql.exec(readFileSync("drizzle/0000_campus.sql", "utf8"));
+  function prepare(s, a = []) {
+    return {
+      bind(...v) {
+        return prepare(s, v);
+      },
+      async first() {
+        return sql.prepare(s).get(...a);
+      },
+      async all() {
+        return { results: sql.prepare(s).all(...a) };
+      },
+      run() {
+        return sql.prepare(s).run(...a);
+      },
+    };
+  }
+  const DB = {
+    prepare,
+    async batch(q) {
+      sql.exec("BEGIN IMMEDIATE");
+      try {
+        q.forEach((x) => x.run());
+        sql.exec("COMMIT");
+      } catch (e) {
+        sql.exec("ROLLBACK");
+        throw e;
+      }
+    },
+  };
+  const users = {};
+  async function call(path, role, body) {
+    const headers = {
+      "content-type": "application/json",
+      cookie: users[role] || "",
+    };
+    const response = await app.fetch(
+      new Request("http://campus.test/api/" + path, {
+        method: body ? "POST" : "GET",
+        headers,
+        body: body ? JSON.stringify(body) : undefined,
+      }),
+      { DB },
+    );
+    const data = await response.json();
+    return {
+      data,
+      status: response.status,
+      cookie: response.headers.get("Set-Cookie")?.split(";")[0],
+    };
+  }
+  async function ok(path, role, body) {
+    const r = await call(path, role, body);
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    return r.data;
+  }
+  t.after(() => {
+    sql.close();
+    rmSync(folder, { recursive: true, force: true });
+  });
+  for (const role of [
+    "student",
+    "canteen",
+    "delivery",
+    "admin",
+    "outside-a",
+    "outside-b",
+    "court",
+  ])
+    await t.test("Login as " + role, async () => {
+      const r = await call("login", null, {
+        email: role + "@campus.demo",
+        password: "Campus2026!",
+      });
+      assert.equal(r.status, 200, JSON.stringify(r.data));
+      users[role] = r.cookie;
+      assert.equal((await ok("session", role)).user.id, role);
+    });
+  const cat = await ok("catalog");
+  const late = cat.slots.find((x) => x.id === "late");
+  const form = {
+    items: [
+      { id: "rice", qty: 2 },
+      { id: "meals", qty: 1 },
+    ],
+    college: "aditya",
+    building: "main",
+    point: "main-p",
+    slot: "late",
+    date: late.date,
+    total: 235,
+    confirmed: true,
+    requestKey: randomUUID(),
+  };
+  const view = (r) => ok(r + "/overview", r);
+  let order, secret, batch;
+  await t.test(
+    "All 20 independent seed orders aggregate by dish and building",
+    async () => {
+      const k = await view("canteen");
+      assert.equal(k.orders.filter((x) => x.status === 0).length, 20);
+      assert.deepEqual(
+        Object.fromEntries(k.dishes.map((x) => [x.name, x.quantity])),
+        { "Veg Meals": 8, "Fried Rice": 6, Noodles: 6 },
+      );
+      assert.deepEqual(k.dishes.find((x) => x.id === "rice").buildings, {
+        "X Bhavan": 3,
+        Library: 2,
+        "Block C": 1,
+      });
+      assert(k.forecasts.length > 0);
+      assert(!k.forecasts.some((f) => "quantity" in f));
+    },
+  );
+  await t.test(
+    "Menu search and grounded assistant respect budget, quantity and diet",
+    async () => {
+      assert(cat.menu.filter((m) => m.price < 100).length >= 4);
+      const a = await ok("student/assistant", "student", {
+        message: "Suggest vegetarian lunch for two under ₹160 near Library",
+      });
+      assert(a.items.length);
+      assert(a.items.every((m) => m.veg && m.price * 2 <= 160 && m.stock >= 2));
+      assert.equal(a.building, "library");
+      assert.equal(a.quantity, 2);
+      assert.equal((await view("student")).pass.balance, 500);
+    },
+  );
+  await t.test(
+    "Explicit payment and current price required; insufficient balance rolls back",
+    async () => {
+      for (const bad of [
+        { confirmed: false },
+        { total: 1 },
+        { items: [{ id: "rice", qty: 10 }], total: 750 },
+      ])
+        assert(
+          (await call("student/checkout", "student", { ...form, ...bad }))
+            .status >= 400,
+        );
+      assert.equal((await view("student")).pass.balance, 500);
+    },
+  );
+  await t.test(
+    "Checkout atomically reserves stock, debits pass and deduplicates retries",
+    async () => {
+      const placed = await Promise.all([
+        ok("student/checkout", "student", form),
+        ok("student/checkout", "student", form),
+      ]);
+      order = placed[0].id;
+      assert.equal(order, placed[1].id);
+      const s = await view("student");
+      assert.equal(s.pass.balance, 265);
+      assert.equal(s.orders.length, 1);
+      assert.equal(s.orders[0].packets.length, 3);
+      assert.equal(s.ledger.filter((l) => l.order_id === order).length, 1);
+      secret = s.orders[0].secret;
+      batch = s.orders[0].batch_id;
+      assert.equal(
+        (await ok("catalog")).menu.find((m) => m.id === "rice").stock,
+        cat.menu.find((m) => m.id === "rice").stock - 2,
+      );
+    },
+  );
+  await t.test(
+    "Kitchen, delivery and admin reflect the new student order",
+    async () => {
+      assert.equal(
+        (await view("canteen")).dishes.find((d) => d.id === "rice").quantity,
+        8,
+      );
+      assert.equal(
+        (await view("delivery")).batches.find((b) => b.id === batch).packets,
+        3,
+      );
+      const a = await view("admin");
+      assert.equal(
+        a.buildings.find((b) => b.building === "Main Block").orders,
+        1,
+      );
+      assert(!JSON.stringify(a).includes(order));
+      assert(!JSON.stringify(a).includes(secret));
+    },
+  );
+  await t.test(
+    "Cancellation refunds, restores inventory and updates group totals",
+    async () => {
+      const x = await ok("student/checkout", "student", {
+        ...form,
+        items: [{ id: "rice", qty: 1 }],
+        total: 75,
+        requestKey: randomUUID(),
+      });
+      await ok("student/cancel", "student", { order: x.id });
+      assert.equal((await view("student")).pass.balance, 265);
+      assert.equal(
+        (await view("canteen")).dishes.find((d) => d.id === "rice").quantity,
+        8,
+      );
+      assert(
+        (await call("student/cancel", "student", { order: x.id })).status >=
+          400,
+      );
+    },
+  );
+  await t.test("RBAC and student ownership enforced", async () => {
+    assert.equal((await call("admin/overview", "student")).status, 403);
+    assert.equal((await call("student/overview", "admin")).status, 403);
+    assert.equal((await call("canteen/overview", null)).status, 401);
+    assert(
+      (await call("canteen/step", "outside-a", { order, from: 0 })).status >=
+        400,
+    );
+  });
+  await t.test(
+    "Kitchen progression is persisted; early departure and reused packets rejected",
+    async () => {
+      for (const from of [0, 1])
+        await ok("canteen/step", "canteen", { order, from });
+      assert.equal(
+        (await view("student")).orders.find((o) => o.id === order).status,
+        2,
+      );
+      const b = (await view("delivery")).batches.find((b) => b.id === batch);
+      assert(!JSON.stringify(b).includes(secret));
+      for (const [i, p] of b.orders[0].packets.entries()) {
+        if (i === 1)
+          assert(
+            (await call("delivery/route", "delivery", { batch, from: 3 }))
+              .status >= 400,
+          );
+        await ok("delivery/packet", "delivery", { order, code: p.code });
+        assert(
+          (await call("delivery/packet", "delivery", { order, code: p.code }))
+            .status >= 400,
+        );
+      }
+    },
+  );
+  await t.test(
+    "Route arrival, ready notification and one-time QR handover",
+    async () => {
+      for (const from of [3, 4, 5]) {
+        await ok("delivery/route", "delivery", { batch, from });
+        assert.equal(
+          (await view("student")).orders.find((o) => o.id === order).status,
+          from + 1,
+        );
+      }
+      assert(
+        (await view("student")).notifications.some((n) => n.order_id === order),
+      );
+      assert(
+        (await call("delivery/handoff", "delivery", { order, code: "wrong" }))
+          .status >= 400,
+      );
+      await ok("delivery/handoff", "delivery", {
+        order,
+        code: order + "/" + secret,
+      });
+      assert(
+        (await call("delivery/handoff", "delivery", { order, code: secret }))
+          .status >= 400,
+      );
+      assert.equal((await view("admin")).completed, 1);
+    },
+  );
+  await t.test(
+    "Persisted order, pass and session survive database reopen",
+    async () => {
+      sql.close();
+      sql = new DatabaseSync(file);
+      sql.exec("PRAGMA foreign_keys=ON");
+      const s = await view("student");
+      assert.equal(s.pass.balance, 265);
+      assert.equal(s.orders.find((o) => o.id === order).status, 7);
+      assert.equal(s.orders.find((o) => o.id === order).events.length, 8);
+    },
+  );
+  await t.test(
+    "Stock toggle, menu CRUD, support and outside handover",
+    async () => {
+      const data = {
+        name: "Trial snack",
+        category: "Snacks",
+        veg: true,
+        price: 20,
+        stock: 1,
+        prep: 3,
+        enabled: true,
+        slots: ["late"],
+        image: "/images/sandwich.jpg",
+      };
+      await ok("canteen/menu", "outside-a", data);
+      let menu = (await ok("catalog")).menu;
+      const item = menu.find((m) => m.name === data.name);
+      await ok("canteen/menu", "outside-a", {
+        ...data,
+        id: item.id,
+        price: 25,
+      });
+      const x = await ok("student/checkout", "student", {
+        ...form,
+        requestKey: randomUUID(),
+        point: "library-p",
+        building: "library",
+        items: [{ id: item.id, qty: 1 }],
+        total: 25,
+      });
+      assert.equal(
+        (await ok("catalog")).menu.find((m) => m.id === item.id).stock,
+        0,
+      );
+      await ok("canteen/menu", "outside-a", { action: "delete", id: item.id });
+      assert(!(await ok("catalog")).menu.some((m) => m.id === item.id));
+      for (const from of [0, 1])
+        await ok("canteen/step", "outside-a", { order: x.id, from });
+      const o = (await view("student")).orders.find((o) => o.id === x.id);
+      assert(
+        (
+          await call("delivery/packet", "delivery", {
+            order: x.id,
+            code: o.packets[0].code,
+          })
+        ).status >= 400,
+      );
+      await ok("delivery/packet", "delivery", {
+        order: x.id,
+        code: o.packets[0].code,
+        fromPartner: "Gate visitor A",
+      });
+      await ok("student/support", "student", {
+        order,
+        message: "Missing cutlery",
+      });
+      assert.equal((await view("admin")).issues, 1);
+    },
+  );
+  await t.test(
+    "Capacity and deadline checks leave wallet, order and stock untouched",
+    async () => {
+      const before = await view("student"),
+        stock = (await ok("catalog")).menu.find((m) => m.id === "rice").stock;
+      for (const [table, id] of [
+        ["points", "main-p"],
+        ["vendors", "main"],
+      ]) {
+        const old = sql
+          .prepare("SELECT capacity FROM " + table + " WHERE id=?")
+          .get(id).capacity;
+        try {
+          sql.prepare("UPDATE " + table + " SET capacity=1 WHERE id=?").run(id);
+          assert.equal(
+            (
+              await call("student/checkout", "student", {
+                ...form,
+                requestKey: randomUUID(),
+              })
+            ).status,
+            409,
+          );
+        } finally {
+          sql
+            .prepare("UPDATE " + table + " SET capacity=? WHERE id=?")
+            .run(old, id);
+        }
+      }
+      assert.equal(
+        (
+          await call("student/checkout", "student", {
+            ...form,
+            date: "2001-01-01",
+            requestKey: randomUUID(),
+          })
+        ).status,
+        400,
+      );
+      assert.equal((await view("student")).orders.length, before.orders.length);
+      assert.equal((await view("student")).pass.balance, before.pass.balance);
+      assert.equal(
+        (await ok("catalog")).menu.find((m) => m.id === "rice").stock,
+        stock,
+      );
+    },
+  );
+  await t.test(
+    "Editing a confirmed order refunds and rebooks atomically, including retries",
+    async () => {
+      const before = (await view("student")).pass.balance;
+      const x = await ok("student/checkout", "student", {
+        ...form,
+        items: [{ id: "rice", qty: 1 }],
+        total: 75,
+        requestKey: randomUUID(),
+      });
+      const p = {
+        ...form,
+        replaceOrder: x.id,
+        items: [{ id: "meals", qty: 2 }],
+        total: 170,
+        building: "c",
+        point: "c-p",
+        requestKey: randomUUID(),
+      };
+      assert(
+        (await call("student/checkout", "student", { ...p, total: 999 }))
+          .status >= 400,
+      );
+      assert.equal(
+        (await view("student")).orders.find((o) => o.id === x.id).status,
+        0,
+      );
+      const y = await ok("student/checkout", "student", p);
+      assert.equal((await ok("student/checkout", "student", p)).id, y.id);
+      const s = await view("student");
+      assert.equal(s.pass.balance, before - 170);
+      assert.equal(s.orders.find((o) => o.id === x.id).status, -1);
+      assert.equal(s.orders.find((o) => o.id === y.id).building, "Block C");
+      await ok("student/cancel", "student", { order: y.id });
+      assert.equal((await view("student")).pass.balance, before);
+    },
+  );
+  await t.test("Collected Dosa earns exactly one ₹5 reward", async () => {
+    const balance = (await view("student")).pass.balance;
+    const x = await ok("student/checkout", "student", {
+      ...form,
+      requestKey: randomUUID(),
+      items: [{ id: "dosa", qty: 1 }],
+      total: 55,
+    });
+    const o = (await view("student")).orders.find((o) => o.id === x.id);
+    for (const from of [0, 1])
+      await ok("canteen/step", "court", { order: o.id, from });
+    await ok("delivery/packet", "delivery", {
+      order: o.id,
+      code: o.packets[0].code,
+    });
+    for (const from of [3, 4, 5])
+      await ok("delivery/route", "delivery", { batch: o.batch_id, from });
+    await ok("delivery/handoff", "delivery", { order: o.id, code: o.secret });
+    assert.equal((await view("student")).pass.balance, balance - 50);
+    assert.equal(
+      (await view("student")).ledger.filter(
+        (l) => l.order_id === o.id && l.amount === 5,
+      ).length,
+      1,
+    );
+  });
+  await t.test(
+    "Swiggy fallback uses the stored campus menu; unavailable rice gets alternatives",
+    async () => {
+      const x = await ok("student/discover", "student", {
+        query: "fried rice",
+      });
+      assert.equal(x.source, "campus");
+      assert.equal(x.items[0].price, 75);
+      sql.prepare("UPDATE menu SET enabled=0 WHERE id='rice'").run();
+      try {
+        const a = await ok("student/assistant", "student", {
+          message: "Fried Rice under ₹100 near Library",
+        });
+        assert(a.message.includes("alternatives"));
+        assert(a.items.every((i) => i.id !== "rice" && i.price <= 100));
+      } finally {
+        sql.prepare("UPDATE menu SET enabled=1 WHERE id='rice'").run();
+      }
+    },
+  );
+  await t.test(
+    "20 students, 20 packet checks, 3 destinations and an authorized recovery route",
+    async () => {
+      const waiting = (await view("canteen")).orders.filter(
+        (o) =>
+          o.status === 0 &&
+          o.reference.startsWith("student") &&
+          o.reference !== "student",
+      );
+      assert.equal(waiting.length, 20);
+      for (const o of waiting) {
+        for (const from of [0, 1])
+          await ok("canteen/step", "canteen", { order: o.id, from });
+        if (o === waiting[0]) {
+          await ok("delivery/packet", "delivery", {
+            order: o.id,
+            code: o.packets[0].code,
+          });
+          assert.equal(
+            (
+              await call("delivery/route", "delivery", {
+                batch: o.batch_id,
+                from: 3,
+              })
+            ).status,
+            409,
+          );
+          await ok("admin/exception", "admin", {
+            batch: o.batch_id,
+            reason: "Unverified packets need a second pickup.",
+          });
+        } else
+          await ok("delivery/packet", "delivery", {
+            order: o.id,
+            code: o.packets[0].code,
+          });
+      }
+      const ids = new Set(waiting.map((o) => o.id));
+      const routes = (await view("delivery")).batches.filter((b) =>
+        b.orders.some((o) => ids.has(o.id)),
+      );
+      assert.equal(routes.length, 4);
+      for (const b of routes)
+        for (const from of [3, 4, 5])
+          await ok("delivery/route", "delivery", { batch: b.id, from });
+      for (const item of waiting) {
+        const account = item.reference;
+        const auth = await call("login", null, {
+          email: account + "@campus.demo",
+          password: "Campus2026!",
+        });
+        users[account] = auth.cookie;
+        const student = await ok("student/overview", account);
+        const o = student.orders.find((o) => o.id === item.id);
+        assert.equal(o.status, 6);
+        assert(student.notifications.some((n) => n.order_id === o.id));
+        await ok("delivery/handoff", "delivery", {
+          order: o.id,
+          code: o.id + "/" + o.secret,
+        });
+      }
+      assert.equal((await view("canteen")).dishes.length, 0);
+      assert.equal((await view("admin")).completed, 22);
+    },
+  );
+});

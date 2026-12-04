@@ -1,0 +1,25 @@
+import { createContext, useContext } from "react";
+import type { Data } from "../shared";
+export type Campus = {
+  user: Data | null;
+  catalog: Data;
+  overview: Data;
+  refresh: () => Promise<void>;
+  go: (p: string) => void;
+  login: (role?: string) => void;
+  signout: () => Promise<void>;
+  toast: (message: string) => void;
+  act: (path: string, p: Data, message?: string) => Promise<boolean>;
+  cart: Record<string, number>;
+  add: (id: string, qty?: number) => void;
+  setQty: (id: string, qty: number) => void;
+  clear: () => void;
+  openCart: () => void;
+  page: string;
+  busy: boolean;
+  feedback: string;
+  editing: Data | null;
+  editOrder: (order: Data) => void;
+};
+export const Context = createContext<Campus>(null!);
+export const useCampus = () => useContext(Context);

@@ -1,0 +1,343 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { createRoot } from "react-dom/client";
+import { CheckCircle2, ShoppingBag, X, RefreshCcw } from "lucide-react";
+import { Context } from "./context";
+import { api } from "./api";
+import { Header, Footer, Login } from "./common";
+import { Hero, Menu, How, Kitchens, Recommendations } from "./Discover";
+import { Profile, Pass, Checkout, Orders, Assistant } from "./Student";
+import { Kitchen } from "./Kitchen";
+import { Delivery } from "./Delivery";
+import { Admin } from "./Admin";
+import { rupees, type Data } from "../shared";
+import "./styles.css";
+const route = () => location.hash.slice(1) || "home";
+const staff = ["canteen", "delivery", "admin"];
+const personal = ["pass", "orders", "assistant"];
+const defaultRoute = (r: string) => (staff.includes(r) ? r : "home");
+function App() {
+  const [editing, edit] = useState<Data | null>(null);
+  const [user, U] = useState<Data | null>(null),
+    [cat, C] = useState<Data | null>(null),
+    [overview, O] = useState<Data>({}),
+    [page, P] = useState(route),
+    [dialog, D] = useState(""),
+    [cartOpen, A] = useState(false),
+    [cart, Q] = useState<Record<string, number>>({}),
+    [alert, E] = useState(""),
+    [failure, F] = useState(""),
+    [busy, B] = useState(false);
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
+      undefined,
+    ),
+    generation = useRef(0),
+    owner = useRef(""),
+    after = useRef(""),
+    pendingItem = useRef<{ id: string; qty: number } | null>(null),
+    locking = useRef(false);
+  function toast(message: string) {
+    E(message);
+    clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => E(""), 5200);
+  }
+  function navigate(next: string) {
+    location.hash = next;
+    P(next);
+    window.scrollTo({ top: 0, behavior: "instant" });
+  }
+  function login(role = "student") {
+    D(role);
+  }
+  function go(next: string) {
+    if (!user && (personal.includes(next) || staff.includes(next))) {
+      after.current = next;
+      login(staff.includes(next) ? next : "student");
+      return;
+    }
+    if (user && staff.includes(user.role) && personal.includes(next)) {
+      toast("Sign in with a student account to use this feature.");
+      return;
+    }
+    navigate(next);
+  }
+  const refresh = useCallback(async () => {
+    const seq = ++generation.current;
+    const [session, catalog] = await Promise.all([
+      api("session"),
+      api("catalog"),
+    ]);
+    const data = session.user ? await api(session.user.role + "/overview") : {};
+    if (seq !== generation.current) return;
+    const id = session.user?.id || "";
+    if (owner.current !== id) {
+      owner.current = id;
+      Q({});
+      edit(null);
+      A(false);
+    }
+    U(session.user);
+    C(catalog);
+    O(data);
+    F("");
+  }, []);
+  useEffect(() => {
+    refresh().catch((e) => F(e.message));
+    const id = setInterval(() => {
+      if (document.visibilityState === "visible")
+        refresh().catch((e) => F(e.message));
+    }, 4500);
+    const h = () => P(route()),
+      vis = () => {
+        if (!document.hidden) refresh().catch((e) => F(e.message));
+      };
+    window.addEventListener("hashchange", h);
+    document.addEventListener("visibilitychange", vis);
+    return () => {
+      clearInterval(id);
+      window.removeEventListener("hashchange", h);
+      document.removeEventListener("visibilitychange", vis);
+    };
+  }, [refresh]);
+  useEffect(() => {
+    if (!cat) return;
+    if (!user && (personal.includes(page) || staff.includes(page))) {
+      after.current = page;
+      D(staff.includes(page) ? page : "student");
+      navigate("home");
+    } else if (
+      user &&
+      ((staff.includes(page) && page !== user.role) ||
+        (staff.includes(user.role) && !["how", user.role].includes(page)))
+    )
+      navigate(defaultRoute(user.role));
+    else if (!["home", "menu", "how", ...staff, ...personal].includes(page))
+      navigate("home");
+  }, [page, user?.id, cat === null]);
+  async function signout() {
+    await api("logout", {});
+    await refresh();
+    Q({});
+    A(false);
+    after.current = "";
+    pendingItem.current = null;
+    navigate("home");
+    D("student");
+  }
+  async function act(path: string, p: Data, message?: string) {
+    if (locking.current) return false;
+    locking.current = true;
+    B(true);
+    try {
+      await api(path, p);
+      await refresh();
+      if (message) toast(message);
+      return true;
+    } catch (e) {
+      toast((e as Error).message);
+      await refresh().catch(() => {});
+      return false;
+    } finally {
+      locking.current = false;
+      B(false);
+    }
+  }
+  function setQty(id: string, qty: number) {
+    const m = cat!.menu.find((m: Data) => m.id === id);
+    if (
+      !m ||
+      qty >
+        Math.min(
+          m.stock +
+            (editing?.lines.find((l: Data) => l.menu_id === id)?.qty || 0),
+          30,
+        ) ||
+      qty < 0
+    ) {
+      toast("That quantity is unavailable.");
+      return;
+    }
+    Q((old) => {
+      const next = { ...old, [id]: qty };
+      if (qty === 0) delete next[id];
+      return next;
+    });
+  }
+  function add(id: string, qty = 1) {
+    if (!user) {
+      pendingItem.current = { id, qty };
+      login();
+      return;
+    }
+    if (user.role !== "student") {
+      toast("Use a student account to order.");
+      return;
+    }
+    const m = cat!.menu.find((m: Data) => m.id === id);
+    if (!m?.enabled || m.stock <= 0) {
+      toast("This dish is unavailable.");
+      return;
+    }
+    if (
+      Object.keys(cart).some(
+        (k) =>
+          cat!.menu.find((d: Data) => d.id === k)?.vendor_id !== m.vendor_id,
+      )
+    ) {
+      toast(
+        "Each kitchen packs a separate order. Check out your current bag first.",
+      );
+      return;
+    }
+    setQty(id, (cart[id] || 0) + qty);
+  }
+  const n = Object.values(cart).reduce((a, b) => a + b, 0);
+  const ctx = {
+    user,
+    catalog: cat || {},
+    overview,
+    refresh,
+    go,
+    login,
+    signout,
+    toast,
+    act,
+    cart,
+    add,
+    setQty,
+    clear: () => {
+      Q({});
+      edit(null);
+    },
+    openCart: () => A(true),
+    page,
+    busy,
+    feedback: alert,
+    editing,
+    editOrder: (order: Data) => {
+      edit(order);
+      Q(Object.fromEntries(order.lines.map((l: Data) => [l.menu_id, l.qty])));
+      A(true);
+    },
+  };
+  return (
+    <Context.Provider value={ctx}>
+      <Header />
+      <main className="wrap">
+        {!cat ? (
+          failure ? (
+            <div className="empty">
+              <h2>Campus service unavailable</h2>
+              <p>{failure}</p>
+              <button
+                className="btn primary"
+                onClick={() => refresh().catch((e) => F(e.message))}
+              >
+                <RefreshCcw size={16} />
+                Retry
+              </button>
+            </div>
+          ) : (
+            <div className="skeleton" aria-label="Loading campus menu" />
+          )
+        ) : (
+          <div className="page" key={page}>
+            {failure && (
+              <p className="error">
+                Updates interrupted. Reconnecting to the campus service…
+              </p>
+            )}
+            {page === "home" && (
+              <>
+                {user?.role === "student" ? <Profile /> : <Hero />}
+                <Menu />
+                {user?.role === "student" && (
+                  <div className="ai-invite">
+                    <strong>Need help choosing lunch?</strong>
+                    <button
+                      className="btn outline"
+                      onClick={() => go("assistant")}
+                    >
+                      Ask the Meal Assistant
+                    </button>
+                  </div>
+                )}
+                {user?.role === "student" && <Recommendations />}
+                <Kitchens />
+                <How />
+              </>
+            )}
+            {page === "menu" && <Menu all />}
+            {page === "how" && <How />}
+            {user?.role === "student" && (
+              <>
+                {page === "pass" && <Pass />}
+                {page === "orders" && <Orders />}
+                {page === "assistant" && <Assistant />}
+              </>
+            )}
+            {user?.role === page && (
+              <>
+                {page === "canteen" && <Kitchen />}
+                {page === "delivery" && <Delivery />}
+                {page === "admin" && <Admin />}
+              </>
+            )}
+          </div>
+        )}
+      </main>
+      <Footer />
+      {dialog && (
+        <Login
+          initial={dialog}
+          close={() => {
+            D("");
+            pendingItem.current = null;
+            after.current = "";
+          }}
+          success={async (role) => {
+            await refresh();
+            D("");
+            navigate(
+              role === "student" && personal.includes(after.current)
+                ? after.current
+                : defaultRoute(role),
+            );
+            if (role === "student" && pendingItem.current) {
+              const item = pendingItem.current;
+              Q({ [item.id]: item.qty });
+              toast("Meal added to your bag.");
+            }
+            pendingItem.current = null;
+            after.current = "";
+          }}
+        />
+      )}
+      {cartOpen && user?.role === "student" && (
+        <Checkout close={() => A(false)} />
+      )}{" "}
+      {!!n && !cartOpen && user?.role === "student" && (
+        <button className="floating-cart" onClick={() => A(true)}>
+          <ShoppingBag size={18} />
+          {n} {n === 1 ? "item" : "items"} ·{" "}
+          {rupees(
+            Object.entries(cart).reduce(
+              (a, [id, q]) =>
+                a + (cat?.menu.find((m: Data) => m.id === id)?.price || 0) * q,
+              0,
+            ),
+          )}
+          <b>View bag</b>
+        </button>
+      )}
+      {alert && (
+        <div className="toast" role="status">
+          <span>{alert}</span>
+          <button aria-label="Dismiss notification" onClick={() => E("")}>
+            <X size={16} />
+          </button>
+        </div>
+      )}
+    </Context.Provider>
+  );
+}
+createRoot(document.getElementById("root")!).render(<App />);
