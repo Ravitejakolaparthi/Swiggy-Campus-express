@@ -550,6 +550,21 @@ export function Kitchen() {
                       : "Mark ready for pickup"}
                   </button>
                 )}
+                {o.status === 0 && (
+                  <button
+                    className="btn outline small danger"
+                    disabled={c.busy}
+                    onClick={() =>
+                      c.act(
+                        "canteen/reject",
+                        { order: o.id },
+                        "Order rejected and refunded.",
+                      )
+                    }
+                  >
+                    Reject & refund
+                  </button>
+                )}
                 <button
                   className="btn outline small"
                   onClick={() => {

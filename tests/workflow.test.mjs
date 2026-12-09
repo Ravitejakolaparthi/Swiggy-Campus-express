@@ -97,8 +97,8 @@ test("Shared campus lunch workflow", async (t) => {
       { id: "meals", qty: 1 },
     ],
     college: "aditya",
-    building: "main",
-    point: "main-p",
+    building: "ratan-tata",
+    point: "ratan-tata-p",
     slot: "late",
     date: late.date,
     total: 235,
@@ -117,9 +117,9 @@ test("Shared campus lunch workflow", async (t) => {
         { "Veg Meals": 8, "Fried Rice": 6, Noodles: 6 },
       );
       assert.deepEqual(k.dishes.find((x) => x.id === "rice").buildings, {
-        "X Bhavan": 3,
-        Library: 2,
-        "Block C": 1,
+        "Cotton Bhavan": 3,
+        "K. L. Rao Bhavan": 2,
+        "Bill Gates Bhavan": 1,
       });
       assert(k.forecasts.length > 0);
       assert(!k.forecasts.some((f) => "quantity" in f));
@@ -130,13 +130,27 @@ test("Shared campus lunch workflow", async (t) => {
     async () => {
       assert(cat.menu.filter((m) => m.price < 100).length >= 4);
       const a = await ok("student/assistant", "student", {
-        message: "Suggest vegetarian lunch for two under ₹160 near Library",
+        message:
+          "Suggest vegetarian lunch for two under ₹160 near K. L. Rao Bhavan",
       });
       assert(a.items.length);
       assert(a.items.every((m) => m.veg && m.price * 2 <= 160 && m.stock >= 2));
-      assert.equal(a.building, "library");
+      assert.equal(a.building, "kl-rao");
       assert.equal(a.quantity, 2);
-      assert.equal((await view("student")).pass.balance, 500);
+      const beforeClaim = await view("student");
+      assert.equal(beforeClaim.pass.balance, 0);
+      assert.equal(beforeClaim.firstPassClaimed, false);
+      const claim = await ok("student/pass", "student", { mode: "first" });
+      assert.equal(claim.paid, 900);
+      assert.equal(claim.credited, 1000);
+      assert.equal(claim.bonus, 100);
+      const afterClaim = await view("student");
+      assert.equal(afterClaim.firstPassClaimed, true);
+      assert.equal(afterClaim.pass.balance, 1000);
+      assert.equal(
+        (await call("student/pass", "student", { mode: "first" })).status,
+        409,
+      );
     },
   );
   await t.test(
@@ -145,13 +159,13 @@ test("Shared campus lunch workflow", async (t) => {
       for (const bad of [
         { confirmed: false },
         { total: 1 },
-        { items: [{ id: "rice", qty: 10 }], total: 750 },
+        { items: [{ id: "rice", qty: 15 }], total: 1125 },
       ])
         assert(
           (await call("student/checkout", "student", { ...form, ...bad }))
             .status >= 400,
         );
-      assert.equal((await view("student")).pass.balance, 500);
+      assert.equal((await view("student")).pass.balance, 1000);
     },
   );
   await t.test(
@@ -164,7 +178,7 @@ test("Shared campus lunch workflow", async (t) => {
       order = placed[0].id;
       assert.equal(order, placed[1].id);
       const s = await view("student");
-      assert.equal(s.pass.balance, 265);
+      assert.equal(s.pass.balance, 765);
       assert.equal(s.orders.length, 1);
       assert.equal(s.orders[0].packets.length, 3);
       assert.equal(s.ledger.filter((l) => l.order_id === order).length, 1);
@@ -189,7 +203,7 @@ test("Shared campus lunch workflow", async (t) => {
       );
       const a = await view("admin");
       assert.equal(
-        a.buildings.find((b) => b.building === "Main Block").orders,
+        a.buildings.find((b) => b.building === "Ratan Tata Bhavan").orders,
         1,
       );
       assert(!JSON.stringify(a).includes(order));
@@ -206,7 +220,7 @@ test("Shared campus lunch workflow", async (t) => {
         requestKey: randomUUID(),
       });
       await ok("student/cancel", "student", { order: x.id });
-      assert.equal((await view("student")).pass.balance, 265);
+      assert.equal((await view("student")).pass.balance, 765);
       assert.equal(
         (await view("canteen")).dishes.find((d) => d.id === "rice").quantity,
         8,
@@ -286,7 +300,7 @@ test("Shared campus lunch workflow", async (t) => {
       sql = new DatabaseSync(file);
       sql.exec("PRAGMA foreign_keys=ON");
       const s = await view("student");
-      assert.equal(s.pass.balance, 265);
+      assert.equal(s.pass.balance, 765);
       assert.equal(s.orders.find((o) => o.id === order).status, 7);
       assert.equal(s.orders.find((o) => o.id === order).events.length, 8);
     },
@@ -316,8 +330,8 @@ test("Shared campus lunch workflow", async (t) => {
       const x = await ok("student/checkout", "student", {
         ...form,
         requestKey: randomUUID(),
-        point: "library-p",
-        building: "library",
+        point: "kl-rao-p",
+        building: "kl-rao",
         items: [{ id: item.id, qty: 1 }],
         total: 25,
       });
@@ -356,7 +370,7 @@ test("Shared campus lunch workflow", async (t) => {
       const before = await view("student"),
         stock = (await ok("catalog")).menu.find((m) => m.id === "rice").stock;
       for (const [table, id] of [
-        ["points", "main-p"],
+        ["points", "ratan-tata-p"],
         ["vendors", "main"],
       ]) {
         const old = sql
@@ -412,8 +426,8 @@ test("Shared campus lunch workflow", async (t) => {
         replaceOrder: x.id,
         items: [{ id: "meals", qty: 2 }],
         total: 170,
-        building: "c",
-        point: "c-p",
+        building: "bill-gates",
+        point: "bill-gates-p",
         requestKey: randomUUID(),
       };
       assert(
@@ -429,7 +443,10 @@ test("Shared campus lunch workflow", async (t) => {
       const s = await view("student");
       assert.equal(s.pass.balance, before - 170);
       assert.equal(s.orders.find((o) => o.id === x.id).status, -1);
-      assert.equal(s.orders.find((o) => o.id === y.id).building, "Block C");
+      assert.equal(
+        s.orders.find((o) => o.id === y.id).building,
+        "Bill Gates Bhavan",
+      );
       await ok("student/cancel", "student", { order: y.id });
       assert.equal((await view("student")).pass.balance, before);
     },
@@ -468,15 +485,15 @@ test("Shared campus lunch workflow", async (t) => {
       });
       assert.equal(x.source, "campus");
       assert.equal(x.items[0].price, 75);
-      sql.prepare("UPDATE menu SET enabled=0 WHERE id='rice'").run();
+      sql.prepare("UPDATE menu SET enabled=0 WHERE name LIKE '%Fried Rice%'").run();
       try {
         const a = await ok("student/assistant", "student", {
-          message: "Fried Rice under ₹100 near Library",
+          message: "Fried Rice under ₹100 near K. L. Rao Bhavan",
         });
         assert(a.message.includes("alternatives"));
         assert(a.items.every((i) => i.id !== "rice" && i.price <= 100));
       } finally {
-        sql.prepare("UPDATE menu SET enabled=1 WHERE id='rice'").run();
+        sql.prepare("UPDATE menu SET enabled=1 WHERE name LIKE '%Fried Rice%'").run();
       }
     },
   );
@@ -543,6 +560,106 @@ test("Shared campus lunch workflow", async (t) => {
       }
       assert.equal((await view("canteen")).dishes.length, 0);
       assert.equal((await view("admin")).completed, 22);
+    },
+  );
+  await t.test(
+    "Online payment orders bypass Campus Pass balance and do not credit pass on cancel",
+    async () => {
+      const before = await view("student");
+      const riceStock = (await ok("catalog")).menu.find(
+        (m) => m.id === "rice",
+      ).stock;
+      const placed = await ok("student/checkout", "student", {
+        ...form,
+        items: [{ id: "rice", qty: 4 }],
+        total: 300,
+        paymentMethod: "online",
+        requestKey: randomUUID(),
+      });
+      const afterOrder = await view("student");
+      assert.equal(afterOrder.pass.balance, before.pass.balance);
+      const orderRow = afterOrder.orders.find((o) => o.id === placed.id);
+      assert.equal(orderRow.payment_method, "online");
+      assert.equal(
+        (await ok("catalog")).menu.find((m) => m.id === "rice").stock,
+        riceStock - 4,
+      );
+      await ok("student/cancel", "student", { order: placed.id });
+      const afterCancel = await view("student");
+      assert.equal(afterCancel.pass.balance, before.pass.balance);
+      assert.equal(
+        (await ok("catalog")).menu.find((m) => m.id === "rice").stock,
+        riceStock,
+      );
+    },
+  );
+  await t.test(
+    "Student Pass top-up recharge credits the pass balance",
+    async () => {
+      const before = await view("student");
+      const topup = await ok("student/pass", "student", {
+        mode: "topup",
+        amount: 250,
+      });
+      assert.equal(topup.credited, 250);
+      assert.equal(
+        (await view("student")).pass.balance,
+        before.pass.balance + 250,
+      );
+    },
+  );
+  await t.test(
+    "SSE stream connects and live delivery GPS updates order and batch views",
+    async () => {
+      const streamRes = await app.fetch(
+        new Request("http://campus.test/api/stream"),
+        { DB },
+      );
+      assert.equal(streamRes.status, 200);
+      assert(streamRes.headers.get("content-type").includes("text/event-stream"));
+      await streamRes.body?.cancel();
+      await ok("delivery/location", "delivery", {
+        batch,
+        lat: 17.0895,
+        lng: 82.0668,
+        accuracy: 12,
+      });
+      const studentOrder = (await view("student")).orders.find(
+        (o) => o.id === order,
+      );
+      assert.equal(studentOrder.live_location.lat, 17.0895);
+      assert.equal(studentOrder.live_location.lng, 82.0668);
+      const deliveryBatch = (await view("delivery")).batches.find(
+        (b) => b.id === batch,
+      );
+      assert.equal(deliveryBatch.live_location.lat, 17.0895);
+    },
+  );
+  await t.test(
+    "Kitchen reject restores stock, refunds pass and notifies student",
+    async () => {
+      const before = await view("student");
+      const riceStock = (await ok("catalog")).menu.find(
+        (m) => m.id === "rice",
+      ).stock;
+      const placed = await ok("student/checkout", "student", {
+        ...form,
+        items: [{ id: "rice", qty: 1 }],
+        total: 75,
+        requestKey: randomUUID(),
+      });
+      await ok("canteen/reject", "canteen", { order: placed.id });
+      const after = await view("student");
+      assert.equal(after.pass.balance, before.pass.balance);
+      assert.equal(
+        after.orders.find((o) => o.id === placed.id).status,
+        -1,
+      );
+      assert(after.notifications.some((n) => n.order_id === placed.id));
+      assert.equal(
+        (await ok("catalog")).menu.find((m) => m.id === "rice").stock,
+        riceStock,
+      );
     },
   );
 });

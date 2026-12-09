@@ -20,6 +20,8 @@ export type Campus = {
   feedback: string;
   editing: Data | null;
   editOrder: (order: Data) => void;
+  kitchen: string;
+  openKitchen: (id: string) => void;
 };
 export const Context = createContext<Campus>(null!);
 export const useCampus = () => useContext(Context);

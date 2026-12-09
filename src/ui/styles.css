@@ -712,8 +712,16 @@ header {
   flex-direction: column;
   gap: 8px;
   background: #fafaf7;
+  border: 1px solid transparent;
   border-radius: 14px;
   padding: 18px;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s, transform 0.15s;
+}
+.kitchen-place:hover {
+  border-color: var(--orange);
+  transform: translateY(-2px);
 }
 .kitchen-place svg,
 .accent {

@@ -26,7 +26,8 @@ function App() {
     [cart, Q] = useState<Record<string, number>>({}),
     [alert, E] = useState(""),
     [failure, F] = useState(""),
-    [busy, B] = useState(false);
+    [busy, B] = useState(false),
+    [kitchen, K] = useState("");
   const toastTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
       undefined,
     ),
@@ -34,7 +35,8 @@ function App() {
     owner = useRef(""),
     after = useRef(""),
     pendingItem = useRef<{ id: string; qty: number } | null>(null),
-    locking = useRef(false);
+    locking = useRef(false),
+    lastNotif = useRef("");
   function toast(message: string) {
     E(message);
     clearTimeout(toastTimer.current);
@@ -58,7 +60,12 @@ function App() {
       toast("Sign in with a student account to use this feature.");
       return;
     }
+    if (next !== "menu") K("");
     navigate(next);
+  }
+  function openKitchen(id: string) {
+    K(id);
+    if (id) go("menu");
   }
   const refresh = useCallback(async () => {
     const seq = ++generation.current;
@@ -71,9 +78,56 @@ function App() {
     const id = session.user?.id || "";
     if (owner.current !== id) {
       owner.current = id;
+      lastNotif.current =
+        session.user?.role === "student"
+          ? data.notifications?.[0]?.id || ""
+          : session.user?.role === "canteen"
+            ? String(
+                data.orders?.filter((o: Data) => o.status === 0).length || 0,
+              )
+            : session.user?.role === "delivery"
+              ? String(
+                  data.batches?.reduce(
+                    (n: number, b: Data) =>
+                      n + b.orders.filter((o: Data) => o.status === 2).length,
+                    0,
+                  ) || 0,
+                )
+              : "";
       Q({});
       edit(null);
       A(false);
+    } else if (session.user?.role === "student") {
+      const latest = data.notifications?.[0];
+      if (latest && latest.id !== lastNotif.current) {
+        lastNotif.current = latest.id;
+        const msg = `${latest.order_id} · ${latest.message}`;
+        toast(msg);
+        if (
+          typeof Notification !== "undefined" &&
+          Notification.permission === "granted"
+        ) {
+          try {
+            new Notification("Swiggy Campus Express", { body: msg });
+          } catch {}
+        }
+      }
+    } else if (session.user?.role === "canteen") {
+      const pending =
+        data.orders?.filter((o: Data) => o.status === 0).length || 0;
+      if (pending > Number(lastNotif.current || 0))
+        toast("New student order received in kitchen!");
+      lastNotif.current = String(pending);
+    } else if (session.user?.role === "delivery") {
+      const ready =
+        data.batches?.reduce(
+          (n: number, b: Data) =>
+            n + b.orders.filter((o: Data) => o.status === 2).length,
+          0,
+        ) || 0;
+      if (ready > Number(lastNotif.current || 0))
+        toast("New order packed and ready for pickup!");
+      lastNotif.current = String(ready);
     }
     U(session.user);
     C(catalog);
@@ -82,10 +136,23 @@ function App() {
   }, []);
   useEffect(() => {
     refresh().catch((e) => F(e.message));
+    let syncTimer: ReturnType<typeof setTimeout> | undefined;
+    const onLive = () => {
+      clearTimeout(syncTimer);
+      syncTimer = setTimeout(() => {
+        refresh().catch((e) => F(e.message));
+      }, 120);
+    };
+    let es: EventSource | null = null;
+    if (typeof EventSource !== "undefined") {
+      es = new EventSource("/api/stream");
+      es.addEventListener("sync", onLive);
+      es.addEventListener("location", onLive);
+    }
     const id = setInterval(() => {
       if (document.visibilityState === "visible")
         refresh().catch((e) => F(e.message));
-    }, 4500);
+    }, 15000);
     const h = () => P(route()),
       vis = () => {
         if (!document.hidden) refresh().catch((e) => F(e.message));
@@ -93,7 +160,9 @@ function App() {
     window.addEventListener("hashchange", h);
     document.addEventListener("visibilitychange", vis);
     return () => {
+      clearTimeout(syncTimer);
       clearInterval(id);
+      es?.close();
       window.removeEventListener("hashchange", h);
       document.removeEventListener("visibilitychange", vis);
     };
@@ -218,6 +287,8 @@ function App() {
       Q(Object.fromEntries(order.lines.map((l: Data) => [l.menu_id, l.qty])));
       A(true);
     },
+    kitchen,
+    openKitchen,
   };
   return (
     <Context.Provider value={ctx}>

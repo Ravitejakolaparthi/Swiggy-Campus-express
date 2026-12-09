@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Bike,
   MapPin,
@@ -9,7 +9,9 @@ import {
   Route,
   Check,
   Clock3,
+  Navigation,
 } from "lucide-react";
+import { api } from "./api";
 import { useCampus } from "./context";
 import { Stat, Empty, Pill, Modal, niceDate } from "./common";
 import type { Data } from "../shared";
@@ -20,7 +22,55 @@ export function Delivery() {
     [verify, V] = useState<Data | null>(null),
     [code, K] = useState(""),
     [partner, P] = useState(""),
-    [vendor, G] = useState("");
+    [vendor, G] = useState(""),
+    [sharing, S] = useState<string | null>(null);
+  const watchRef = useRef<number | null>(null);
+  function stopShare() {
+    if (watchRef.current !== null && navigator.geolocation) {
+      navigator.geolocation.clearWatch(watchRef.current);
+      watchRef.current = null;
+    }
+    S(null);
+  }
+  useEffect(() => () => stopShare(), []);
+  async function sendLocation(id: string, lat: number, lng: number, accuracy?: number) {
+    try {
+      await api("delivery/location", { batch: id, lat, lng, accuracy });
+    } catch (e) {
+      c.toast((e as Error).message);
+      stopShare();
+    }
+  }
+  function toggleShare(id: string) {
+    if (sharing === id) {
+      stopShare();
+      c.toast("Live GPS sharing stopped.");
+      return;
+    }
+    stopShare();
+    if (!navigator.geolocation) {
+      S(id);
+      sendLocation(id, 17.0895, 82.0668);
+      c.toast("Sharing campus GPS coordinates.");
+      return;
+    }
+    S(id);
+    watchRef.current = navigator.geolocation.watchPosition(
+      (pos) => {
+        sendLocation(
+          id,
+          pos.coords.latitude,
+          pos.coords.longitude,
+          pos.coords.accuracy,
+        );
+      },
+      () => {
+        sendLocation(id, 17.0895, 82.0668);
+        c.toast("Browser GPS unavailable; sent campus coordinates.");
+      },
+      { enableHighAccuracy: true, maximumAge: 5000, timeout: 10000 },
+    );
+  }
   const all: Data[] = c.overview.batches || [],
     active = all.filter((b) => b.orders.some((o: Data) => o.status < 7)),
     done = all.filter((b) => b.orders.every((o: Data) => o.status === 7));
@@ -130,6 +180,25 @@ export function Delivery() {
             <PackageCheck size={18} />
             {b.verified} of {b.packets} packets verified
           </div>
+          {pending.length > 0 && (
+            <div className="between">
+              <small>
+                <Navigation size={14} />{" "}
+                {b.live_location
+                  ? `Live GPS: ${b.live_location.lat.toFixed(4)}, ${b.live_location.lng.toFixed(4)}`
+                  : "Live GPS not shared yet"}
+              </small>
+              <button
+                type="button"
+                className={
+                  "btn small " + (sharing === b.id ? "dark" : "outline")
+                }
+                onClick={() => toggleShare(b.id)}
+              >
+                {sharing === b.id ? "Stop live GPS" : "Share live GPS"}
+              </button>
+            </div>
+          )}
           <p>
             {Object.entries(b.distribution)
               .map(([k, v]) => k + " × " + v)
@@ -157,6 +226,13 @@ export function Delivery() {
                   {o.vendor} ·{" "}
                   {o.lines.map((l: Data) => l.qty + " × " + l.name).join(", ")}
                 </p>
+                {o.status < 2 && (
+                  <small>
+                    {o.status === 0
+                      ? "Waiting for kitchen to accept"
+                      : "Kitchen is preparing this order in parallel"}
+                  </small>
+                )}
                 {o.route === "gate" && (
                   <small>Main gate handover from outside partner</small>
                 )}
