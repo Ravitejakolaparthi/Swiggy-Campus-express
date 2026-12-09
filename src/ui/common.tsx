@@ -240,10 +240,17 @@ export function Login({
           Demo kitchen
           <select value={email} onChange={(e) => setEmail(e.target.value)}>
             {[
-              ["canteen", "Campus Main Canteen"],
-              ["court", "Food Court"],
-              ["outside-a", "Outside Restaurant A"],
-              ["outside-b", "Outside Restaurant B"],
+              ["canteen", "Ball Canteen 1"],
+              ["court", "Ball Canteen 2"],
+              ["outside-a", "Bakery"],
+              ["outside-b", "Snack Shop"],
+              ["eat-play-1", "Eat and play 1"],
+              ["eat-play-2", "Eat and play 2"],
+              ["krishna-cafeteria", "Krishna Cafeteria (Boys Hostel)"],
+              ["pencil-1", "Pencil canteen 1"],
+              ["pencil-2", "Pencil canteen 2"],
+              ["aparna", "Aparna Canteen"],
+              ["kk", "KK canteen"],
             ].map(([id, name]) => (
               <option key={id} value={id + "@campus.demo"}>
                 {name}

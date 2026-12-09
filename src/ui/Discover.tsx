@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   ArrowUpRight,
   MapPin,
@@ -102,13 +102,19 @@ export function Menu({ all = false }: { all?: boolean }) {
   const c = useCampus();
   const [filter, setFilter] = useState("All meals"),
     [search, setSearch] = useState(""),
-    [vendor, setVendor] = useState(""),
+    [vendor, setVendor] = useState(all ? c.kitchen : ""),
     [price, setPrice] = useState(""),
     [sort, setSort] = useState("popular"),
-    [available, setAvailable] = useState(false),
+    [available, setAvailable] = useState(true),
     [filters, setFilters] = useState(false),
     [external, setExternal] = useState<Data | null>(null),
     [looking, setLooking] = useState(false);
+  useEffect(() => {
+    if (all) setVendor(c.kitchen);
+  }, [all, c.kitchen]);
+  const activeVendor = all
+    ? c.catalog.vendors.find((v: Data) => v.id === vendor)
+    : null;
   const budgetPhrase = search.match(
     /\b(under|below|up to)\s*(?:₹|rs\.?|inr)?\s*(\d+)/i,
   );
@@ -138,7 +144,7 @@ export function Menu({ all = false }: { all?: boolean }) {
     search ||
     vendor ||
     price ||
-    available ||
+    !available ||
     filter !== "All meals" ||
     sort !== "popular"
   );
@@ -149,15 +155,40 @@ export function Menu({ all = false }: { all?: boolean }) {
           <div className="eyebrow">
             <span className="eyeline" /> THE CAMPUS MENU
           </div>
-          <h2>{all ? "Explore meals" : "Campus favourites"}</h2>
+          <h2>
+            {activeVendor
+              ? activeVendor.name
+              : all
+                ? "Explore meals"
+                : "Campus favourites"}
+          </h2>
           <p>
-            {all
-              ? "Find a meal that fits your budget and lunch break."
-              : "Discover the most-loved meals from kitchens around campus."}
+            {activeVendor
+              ? `${activeVendor.location} · ${activeVendor.kind}`
+              : all
+                ? "Find a meal that fits your budget and lunch break."
+                : "Discover the most-loved meals from kitchens around campus."}
           </p>
         </div>
+        {all && activeVendor && (
+          <button
+            className="btn outline small"
+            onClick={() => {
+              setVendor("");
+              c.openKitchen("");
+            }}
+          >
+            All canteens
+          </button>
+        )}
         {!all && (
-          <button className="btn outline small" onClick={() => c.go("menu")}>
+          <button
+            className="btn outline small"
+            onClick={() => {
+              c.openKitchen("");
+              c.go("menu");
+            }}
+          >
             View full menu
           </button>
         )}
@@ -406,15 +437,25 @@ export function Kitchens() {
     <section className="kitchen-list">
       <h2>Campus kitchens</h2>
       <div className="four-grid">
-        {c.catalog.vendors.map((v: Data) => (
-          <div className="kitchen-place" key={v.id}>
-            <Building2 size={21} />
-            <b>{v.name}</b>
-            <small>
-              {v.location} · {v.kind}
-            </small>
-          </div>
-        ))}
+        {c.catalog.vendors.map((v: Data) => {
+          const count = c.catalog.menu.filter(
+            (m: Data) => m.vendor_id === v.id && m.stock > 0 && m.enabled,
+          ).length;
+          return (
+            <button
+              type="button"
+              className="kitchen-place"
+              key={v.id}
+              onClick={() => c.openKitchen(v.id)}
+            >
+              <Building2 size={21} />
+              <b>{v.name}</b>
+              <small>
+                {v.location} · {count} {count === 1 ? "item" : "items"}
+              </small>
+            </button>
+          );
+        })}
       </div>
     </section>
   );

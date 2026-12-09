@@ -17,8 +17,13 @@ import {
 export async function checkout(db: D1Database, u: Row, p: Row) {
   check(
     p.confirmed === true,
-    "Confirm the amount and Campus Pass payment first.",
+    "Confirm the amount and payment method first.",
   );
+  check(
+    !p.paymentMethod || ["pass", "online"].includes(p.paymentMethod),
+    "Choose Campus Pass or Online payment.",
+  );
+  const paymentMethod = p.paymentMethod === "online" ? "online" : "pass";
   const key = str(p.requestKey, 100);
   check(key.length >= 12, "A checkout reference is required.");
   const existing = await one(
@@ -160,11 +165,14 @@ export async function checkout(db: D1Database, u: Row, p: Row) {
       v,
     ),
   );
+  if (paymentMethod === "pass")
+    stmts.push(
+      q(db, "UPDATE passes SET balance=balance-? WHERE user_id=?", total, u.id),
+    );
   stmts.push(
-    q(db, "UPDATE passes SET balance=balance-? WHERE user_id=?", total, u.id),
     q(
       db,
-      "INSERT INTO orders VALUES(?,?,?,?,0,?,?,?,?,?,?)",
+      "INSERT INTO orders(id,student_id,vendor_id,batch_id,status,total,secret,request_key,note,created_at,updated_at,payment_method) VALUES(?,?,?,?,0,?,?,?,?,?,?,?)",
       id,
       u.id,
       v,
@@ -175,6 +183,7 @@ export async function checkout(db: D1Database, u: Row, p: Row) {
       str(p.note, 220),
       t,
       t,
+      paymentMethod,
     ),
   );
   for (const d of items) {
@@ -210,17 +219,20 @@ export async function checkout(db: D1Database, u: Row, p: Row) {
         ),
       );
   }
+  if (paymentMethod === "pass")
+    stmts.push(
+      q(
+        db,
+        "INSERT INTO ledger SELECT ?,?,?,?,balance,'Campus lunch',? FROM passes WHERE user_id=?",
+        uid("T"),
+        u.id,
+        id,
+        -total,
+        t,
+        u.id,
+      ),
+    );
   stmts.push(
-    q(
-      db,
-      "INSERT INTO ledger SELECT ?,?,?,?,balance,'Campus lunch',? FROM passes WHERE user_id=?",
-      uid("T"),
-      u.id,
-      id,
-      -total,
-      t,
-      u.id,
-    ),
     q(db, "INSERT INTO events VALUES(?,?,0,?,?)", uid("E"), id, t, u.id),
     q(
       db,
@@ -258,9 +270,53 @@ export async function cancel(db: D1Database, u: Row, id: string) {
   );
   await atomic(db, refund(db, u, o, now()));
 }
+export async function rechargePass(db: D1Database, u: Row, p: Row) {
+  const mode = p.mode === "first" ? "first" : "topup";
+  const claimId = "firstpass-" + u.id;
+  const claimed = await one(db, "SELECT id FROM ledger WHERE id=?", claimId);
+  const t = now();
+  if (mode === "first") {
+    check(
+      !claimed,
+      "First Student Pass offer has already been claimed.",
+      409,
+    );
+    await atomic(db, [
+      guard(db, "NOT EXISTS(SELECT 1 FROM ledger WHERE id=?)", claimId),
+      q(db, "UPDATE passes SET balance=balance+1000 WHERE user_id=?", u.id),
+      q(
+        db,
+        "INSERT INTO ledger SELECT ?,?,NULL,1000,balance,'Student Pass first claim (₹900 paid + ₹100 free)',? FROM passes WHERE user_id=?",
+        claimId,
+        u.id,
+        t,
+        u.id,
+      ),
+    ]);
+    return { paid: 900, credited: 1000, bonus: 100 };
+  }
+  check(
+    claimed,
+    "Claim your First Student Pass (₹900 for ₹1,000) before recharging.",
+  );
+  const amount = integer(Number(p.amount), 50, 5000);
+  await atomic(db, [
+    q(db, "UPDATE passes SET balance=balance+? WHERE user_id=?", amount, u.id),
+    q(
+      db,
+      "INSERT INTO ledger SELECT ?,?,NULL,?,balance,'Student Pass recharge',? FROM passes WHERE user_id=?",
+      uid("T"),
+      u.id,
+      amount,
+      t,
+      u.id,
+    ),
+  ]);
+  return { paid: amount, credited: amount, bonus: 0 };
+}
 function refund(db: D1Database, u: Row, o: Row, t: string) {
   const id = o.id;
-  return [
+  const stmts = [
     guard(db, "EXISTS(SELECT 1 FROM orders WHERE id=? AND status=0)", id),
     q(db, "UPDATE orders SET status=-1,updated_at=? WHERE id=?", t, id),
     q(
@@ -269,19 +325,25 @@ function refund(db: D1Database, u: Row, o: Row, t: string) {
       id,
       id,
     ),
-    q(db, "UPDATE passes SET balance=balance+? WHERE user_id=?", o.total, u.id),
-    q(
-      db,
-      "INSERT INTO ledger SELECT ?,?,?,?,balance,'Cancellation refund',? FROM passes WHERE user_id=?",
-      uid("T"),
-      u.id,
-      id,
-      o.total,
-      t,
-      u.id,
-    ),
-    q(db, "INSERT INTO events VALUES(?,?,-1,?,?)", uid("E"), id, t, u.id),
   ];
+  if (o.payment_method !== "online")
+    stmts.push(
+      q(db, "UPDATE passes SET balance=balance+? WHERE user_id=?", o.total, u.id),
+      q(
+        db,
+        "INSERT INTO ledger SELECT ?,?,?,?,balance,'Cancellation refund',? FROM passes WHERE user_id=?",
+        uid("T"),
+        u.id,
+        id,
+        o.total,
+        t,
+        u.id,
+      ),
+    );
+  stmts.push(
+    q(db, "INSERT INTO events VALUES(?,?,-1,?,?)", uid("E"), id, t, u.id),
+  );
+  return stmts;
 }
 function transition(
   db: D1Database,
@@ -313,6 +375,32 @@ export async function kitchenStep(db: D1Database, u: Row, p: Row) {
     db,
     transition(db, p.order, o.status, o.status + 1, u.id, now()),
   );
+}
+export async function kitchenReject(db: D1Database, u: Row, p: Row) {
+  const o = await one(
+    db,
+    "SELECT * FROM orders WHERE id=? AND vendor_id=?",
+    str(p.order),
+    u.vendor_id,
+  );
+  check(
+    o && o.status === 0,
+    "Only newly confirmed orders can be rejected by the kitchen.",
+    409,
+  );
+  const t = now();
+  await atomic(db, [
+    ...refund(db, { id: o.student_id }, o, t),
+    q(
+      db,
+      "INSERT INTO notifications VALUES(?,?,?,?,?)",
+      uid("N"),
+      o.student_id,
+      o.id,
+      "Order rejected by kitchen; full refund issued.",
+      t,
+    ),
+  ]);
 }
 export async function verifyPacket(db: D1Database, u: Row, p: Row) {
   const code = str(p.code, 100).toUpperCase(),

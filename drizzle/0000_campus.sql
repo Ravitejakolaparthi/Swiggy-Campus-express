@@ -18,7 +18,7 @@ CREATE TABLE menu(id TEXT PRIMARY KEY,vendor_id TEXT NOT NULL REFERENCES vendors
 --> statement-breakpoint
 CREATE TABLE batches(id TEXT PRIMARY KEY,point_id TEXT NOT NULL REFERENCES points(id),slot_id TEXT NOT NULL REFERENCES slots(id),service_date TEXT NOT NULL,partner_id TEXT NOT NULL REFERENCES users(id),departed INTEGER NOT NULL DEFAULT 0,exception TEXT);
 --> statement-breakpoint
-CREATE TABLE orders(id TEXT PRIMARY KEY,student_id TEXT NOT NULL REFERENCES users(id),vendor_id TEXT NOT NULL REFERENCES vendors(id),batch_id TEXT NOT NULL REFERENCES batches(id),status INTEGER NOT NULL CHECK(status BETWEEN -1 AND 7),total INTEGER NOT NULL CHECK(total>=0),secret TEXT NOT NULL,request_key TEXT NOT NULL,note TEXT NOT NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL,UNIQUE(student_id,request_key));
+CREATE TABLE orders(id TEXT PRIMARY KEY,student_id TEXT NOT NULL REFERENCES users(id),vendor_id TEXT NOT NULL REFERENCES vendors(id),batch_id TEXT NOT NULL REFERENCES batches(id),status INTEGER NOT NULL CHECK(status BETWEEN -1 AND 7),total INTEGER NOT NULL CHECK(total>=0),secret TEXT NOT NULL,request_key TEXT NOT NULL,note TEXT NOT NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL,payment_method TEXT NOT NULL DEFAULT 'pass',UNIQUE(student_id,request_key));
 --> statement-breakpoint
 CREATE TABLE lines(id TEXT PRIMARY KEY,order_id TEXT NOT NULL REFERENCES orders(id),menu_id TEXT NOT NULL REFERENCES menu(id),name TEXT NOT NULL,price INTEGER NOT NULL,qty INTEGER NOT NULL CHECK(qty>0),prep INTEGER NOT NULL);
 --> statement-breakpoint

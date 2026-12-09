@@ -1,4 +1,5 @@
 import { all, one, clock, nextDate, type Row } from "./db";
+import { getLiveLocation } from "./realtime";
 export async function catalog(db: D1Database) {
   const [menu, vendors, buildings, points, slots, colleges] = await Promise.all(
     [
@@ -34,7 +35,7 @@ export async function orderView(db: D1Database, role: string, u: Row) {
   const [orders, lines, packets, events] = await Promise.all([
     all(
       db,
-      "SELECT o.id,o.status,o.total,o.note,o.created_at,o.updated_at,o.batch_id,o.vendor_id,o.student_id AS reference,b.service_date,b.slot_id,b.exception,b.departed,p.id point_id,g.id building_id,g.name building,p.name point,s.label slot,s.start_min,v.name vendor,v.route" +
+      "SELECT o.id,o.status,o.total,o.note,o.payment_method,o.created_at,o.updated_at,o.batch_id,o.vendor_id,o.student_id AS reference,b.service_date,b.slot_id,b.exception,b.departed,p.id point_id,g.id building_id,g.name building,p.name point,s.label slot,s.start_min,v.name vendor,v.route" +
         (isStudent ? ",o.secret" : "") +
         joins +
         "WHERE " +
@@ -69,6 +70,7 @@ export async function orderView(db: D1Database, role: string, u: Row) {
   ]);
   return orders.map((o) => ({
     ...o,
+    live_location: getLiveLocation(o.batch_id),
     lines: lines.filter((l) => l.order_id === o.id),
     packets: packets.filter((p) => p.order_id === o.id),
     events: events.filter((e) => e.order_id === o.id),
@@ -92,26 +94,35 @@ export function groupDishes(orders: Row[]) {
   return Object.values(dishes).sort((a, b) => b.quantity - a.quantity);
 }
 export async function studentView(db: D1Database, u: Row) {
-  const [pass, ledger, orders, notifications, tickets] = await Promise.all([
-    one(db, "SELECT balance FROM passes WHERE user_id=?", u.id),
-    all(
-      db,
-      "SELECT * FROM ledger WHERE user_id=? ORDER BY at DESC,rowid DESC",
-      u.id,
-    ),
-    orderView(db, "student", u),
-    all(
-      db,
-      "SELECT * FROM notifications WHERE student_id=? ORDER BY at DESC LIMIT 15",
-      u.id,
-    ),
-    all(
-      db,
-      "SELECT id,order_id,message,created_at FROM tickets WHERE student_id=? ORDER BY created_at DESC",
-      u.id,
-    ),
-  ]);
-  return { pass, ledger, orders, notifications, tickets };
+  const [pass, ledger, orders, notifications, tickets, claimed] =
+    await Promise.all([
+      one(db, "SELECT balance FROM passes WHERE user_id=?", u.id),
+      all(
+        db,
+        "SELECT * FROM ledger WHERE user_id=? ORDER BY at DESC,rowid DESC",
+        u.id,
+      ),
+      orderView(db, "student", u),
+      all(
+        db,
+        "SELECT * FROM notifications WHERE student_id=? ORDER BY at DESC LIMIT 15",
+        u.id,
+      ),
+      all(
+        db,
+        "SELECT id,order_id,message,created_at FROM tickets WHERE student_id=? ORDER BY created_at DESC",
+        u.id,
+      ),
+      one(db, "SELECT 1 ok FROM ledger WHERE id=?", "firstpass-" + u.id),
+    ]);
+  return {
+    pass,
+    ledger,
+    orders,
+    notifications,
+    tickets,
+    firstPassClaimed: Boolean(claimed),
+  };
 }
 export async function kitchenView(db: D1Database, u: Row) {
   const orders = await orderView(db, "canteen", u);
@@ -133,6 +144,7 @@ export function batchGroups(orders: Row[]) {
       slot: o.slot,
       date: o.service_date,
       exception: o.exception,
+      live_location: getLiveLocation(o.batch_id),
       orders: [],
       packets: 0,
       verified: 0,

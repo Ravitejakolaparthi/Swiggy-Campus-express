@@ -41,6 +41,9 @@ export function Profile() {
     [slot, S] = useState(s.id);
   const active =
     c.overview.orders?.filter((o: Data) => o.status >= 0 && o.status < 7) || [];
+  const [alerts, setAlerts] = useState(
+    typeof Notification !== "undefined" ? Notification.permission : "unsupported",
+  );
   return (
     <>
       <div className="student-intro">
@@ -66,7 +69,7 @@ export function Profile() {
         </span>
         <button onClick={() => c.go("pass")}>
           <Ticket />
-          Pass {rupees(c.overview.pass?.balance || 0)}
+          Student Pass {rupees(c.overview.pass?.balance || 0)}
         </button>
         <button onClick={() => c.go("orders")}>
           <ShoppingBag />
@@ -77,6 +80,22 @@ export function Profile() {
         <div className="notice">
           {c.overview.notifications[0].order_id} ·{" "}
           {c.overview.notifications[0].message}
+        </div>
+      )}
+      {alerts === "default" && (
+        <div className="between">
+          <small>Get instant browser alerts when your order arrives.</small>
+          <button
+            type="button"
+            className="btn outline small"
+            onClick={async () => {
+              const res = await Notification.requestPermission();
+              setAlerts(res);
+              if (res === "granted") c.toast("Live order alerts enabled.");
+            }}
+          >
+            Enable live alerts
+          </button>
         </div>
       )}
       {edit && (
@@ -130,26 +149,101 @@ export function Profile() {
 export function Pass() {
   const c = useCampus();
   const balance = c.overview.pass?.balance || 0;
+  const claimed = Boolean(c.overview.firstPassClaimed);
+  const [amount, setAmount] = useState(500);
   return (
     <div className="portal">
       <div className="eyebrow">
-        <Ticket size={16} /> STUDENT WALLET
+        <Ticket size={16} /> STUDENT PASS WALLET
       </div>
-      <h1>Campus Food Pass</h1>
-      <p className="lead">Your lunch balance and payment history.</p>
+      <h1>Student Pass</h1>
+      <p className="lead">
+        Recharge your Student Pass before ordering and pay seamlessly at
+        checkout.
+      </p>
       <div className="pass-layout">
         <div className="passcard">
           <div className="between">
-            <Ticket /> CAMPUS FOOD PASS
+            <Ticket /> STUDENT PASS
           </div>
           <small>Available balance</small>
           <strong>{rupees(balance)}</strong>
           <div className="between">
             <span>{c.user?.name}</span>
-            <small>Simulated wallet</small>
+            <small>Prepaid campus wallet</small>
           </div>
         </div>
         <div className="panel">
+          {!claimed ? (
+            <>
+              <span className="eyebrow">FIRST PASS CLAIM OFFER</span>
+              <h3>Pay ₹900, get ₹1,000 balance</h3>
+              <p>
+                Claim your first Student Pass to get <strong>₹100 free</strong>{" "}
+                credited immediately to your pass wallet.
+              </p>
+              <button
+                className="btn primary full"
+                disabled={c.busy}
+                onClick={() =>
+                  c.act(
+                    "student/pass",
+                    { mode: "first" },
+                    "Student Pass activated! ₹1,000 credited (₹100 bonus).",
+                  )
+                }
+              >
+                {c.busy
+                  ? "Processing…"
+                  : "Claim First Student Pass · Pay ₹900 for ₹1,000"}
+              </button>
+            </>
+          ) : (
+            <>
+              <span className="eyebrow">FIRST PASS CLAIMED ✓</span>
+              <h3>Recharge Student Pass</h3>
+              <p>Add balance to your Student Pass before placing meal orders.</p>
+              <div className="chips">
+                {[200, 500, 1000].map((v) => (
+                  <button
+                    key={v}
+                    type="button"
+                    className={"chip" + (amount === v ? " on" : "")}
+                    onClick={() => setAmount(v)}
+                  >
+                    {rupees(v)}
+                  </button>
+                ))}
+              </div>
+              <label>
+                Custom amount (₹50 – ₹5,000)
+                <input
+                  type="number"
+                  min={50}
+                  max={5000}
+                  step={10}
+                  value={amount}
+                  onChange={(e) => setAmount(Number(e.target.value))}
+                />
+              </label>
+              <button
+                className="btn primary full"
+                disabled={c.busy || amount < 50 || amount > 5000}
+                onClick={() =>
+                  c.act(
+                    "student/pass",
+                    { mode: "topup", amount },
+                    "Recharged " + rupees(amount) + " to your Student Pass.",
+                  )
+                }
+              >
+                {c.busy
+                  ? "Recharging…"
+                  : "Recharge " + rupees(Math.max(0, amount || 0))}
+              </button>
+            </>
+          )}
+          <hr />
           <h3>Pass benefits</h3>
           <p>
             <Check size={16} /> Zero campus collection fees
@@ -158,7 +252,7 @@ export function Pass() {
             <Check size={16} /> Full refund before preparation starts
           </p>
           <p>
-            <Check size={16} /> Eligible across all four demo kitchens
+            <Check size={16} /> Eligible across all campus canteens
           </p>
           <small>
             Pass offer · Earn ₹5 back for each Masala Dosa after verified
@@ -168,27 +262,34 @@ export function Pass() {
       </div>
       <h2>Pass transactions</h2>
       <div className="panel">
-        {c.overview.ledger?.map((l: Data) => (
-          <div className="ledger-line" key={l.id}>
-            <span className="benefit-icon">
-              <Wallet size={19} />
-            </span>
-            <div>
-              <b>{l.reason}</b>
-              <small>
-                {l.order_id || "Opening balance"} ·{" "}
-                {new Date(l.at).toLocaleDateString("en-IN")}
-              </small>
+        {!c.overview.ledger?.length ? (
+          <Empty>
+            No pass transactions yet. Claim your First Student Pass above to get
+            started.
+          </Empty>
+        ) : (
+          c.overview.ledger.map((l: Data) => (
+            <div className="ledger-line" key={l.id}>
+              <span className="benefit-icon">
+                <Wallet size={19} />
+              </span>
+              <div>
+                <b>{l.reason}</b>
+                <small>
+                  {l.order_id || "Student Pass"} ·{" "}
+                  {new Date(l.at).toLocaleDateString("en-IN")}
+                </small>
+              </div>
+              <div>
+                <b className={l.amount > 0 ? "positive" : ""}>
+                  {l.amount > 0 ? "+" : "−"}
+                  {rupees(Math.abs(l.amount))}
+                </b>
+                <small>Balance {rupees(l.balance)}</small>
+              </div>
             </div>
-            <div>
-              <b className={l.amount > 0 ? "positive" : ""}>
-                {l.amount > 0 ? "+" : "−"}
-                {rupees(Math.abs(l.amount))}
-              </b>
-              <small>Balance {rupees(l.balance)}</small>
-            </div>
-          </div>
-        ))}
+          ))
+        )}
       </div>
       <h2>Meals within your balance</h2>
       <div className="meal-grid">
@@ -205,11 +306,14 @@ export function Pass() {
 export function Checkout({ close }: { close: () => void }) {
   const c = useCampus();
   const [building, B] = useState(
-      c.editing?.building_id || c.user?.building_id || "x",
+      c.editing?.building_id || c.user?.building_id || "cotton",
     ),
     [slot, S] = useState(c.editing?.slot_id || c.user?.slot_id || "lunch"),
     [point, P] = useState(""),
     [note, N] = useState(c.editing?.note || ""),
+    [paymentMethod, PM] = useState<"pass" | "online">(
+      c.editing?.payment_method === "online" ? "online" : "pass",
+    ),
     [err, E] = useState(""),
     [sending, F] = useState(false);
   const key = useRef(crypto.randomUUID());
@@ -223,7 +327,11 @@ export function Checkout({ close }: { close: () => void }) {
     points = c.catalog.points.filter((p: Data) => p.building_id === building),
     pick = points.find((p: Data) => p.id === point) || points[0],
     s = c.catalog.slots.find((s: Data) => s.id === slot),
-    balance = (c.overview.pass?.balance || 0) + (c.editing?.total || 0);
+    refundCredit =
+      c.editing && c.editing.payment_method !== "online"
+        ? c.editing.total
+        : 0,
+    balance = (c.overview.pass?.balance || 0) + refundCredit;
   return (
     <Modal
       title={c.editing ? "Change your lunch order" : "Review your lunch order"}
@@ -329,6 +437,25 @@ export function Checkout({ close }: { close: () => void }) {
               placeholder="e.g. Pack the chutney separately"
             />
           </label>
+          <label>
+            Payment method
+            <div className="chips" role="radiogroup" aria-label="Payment method">
+              <button
+                type="button"
+                className={"chip" + (paymentMethod === "pass" ? " on" : "")}
+                onClick={() => PM("pass")}
+              >
+                Campus Pass ({rupees(balance)})
+              </button>
+              <button
+                type="button"
+                className={"chip" + (paymentMethod === "online" ? " on" : "")}
+                onClick={() => PM("online")}
+              >
+                Online Payment (UPI / Card)
+              </button>
+            </div>
+          </label>
           <div className="totals">
             <span>
               Campus collection fee<b>₹0</b>
@@ -347,22 +474,41 @@ export function Checkout({ close }: { close: () => void }) {
                 </b>
               </span>
             )}
-            {c.editing && (
+            {c.editing && c.editing.payment_method !== "online" && (
               <span>
-                Original payment refunded on confirmation
+                Original payment refunded to pass on confirmation
                 <b>+{rupees(c.editing.total)}</b>
               </span>
             )}
-            <span>
-              {c.editing ? "Available after refund" : "Campus Pass balance"}
-              <b>{rupees(balance)}</b>
-            </span>
-            <span className="grand">
-              Order total<b>{rupees(total)}</b>
-            </span>
-            <span>
-              Balance after payment<b>{rupees(balance - total)}</b>
-            </span>
+            {c.editing && c.editing.payment_method === "online" && (
+              <span>
+                Original online payment refunded on confirmation
+                <b>+{rupees(c.editing.total)}</b>
+              </span>
+            )}
+            {paymentMethod === "pass" ? (
+              <>
+                <span>
+                  {c.editing ? "Available after refund" : "Campus Pass balance"}
+                  <b>{rupees(balance)}</b>
+                </span>
+                <span className="grand">
+                  Order total<b>{rupees(total)}</b>
+                </span>
+                <span>
+                  Balance after payment<b>{rupees(balance - total)}</b>
+                </span>
+              </>
+            ) : (
+              <>
+                <span>
+                  Payment method<b>Online (UPI / Card)</b>
+                </span>
+                <span className="grand">
+                  Order total<b>{rupees(total)}</b>
+                </span>
+              </>
+            )}
           </div>
           {err && (
             <div className="error" role="alert">
@@ -370,7 +516,7 @@ export function Checkout({ close }: { close: () => void }) {
             </div>
           )}
           <button
-            disabled={sending || total > balance}
+            disabled={sending || (paymentMethod === "pass" && total > balance)}
             className="btn primary full"
             onClick={async () => {
               if (sending) return;
@@ -386,6 +532,7 @@ export function Checkout({ close }: { close: () => void }) {
                   date: s.date,
                   total,
                   note,
+                  paymentMethod,
                   confirmed: true,
                   replaceOrder: c.editing?.id,
                   requestKey: key.current,
@@ -405,10 +552,24 @@ export function Checkout({ close }: { close: () => void }) {
           >
             {sending
               ? "Confirming…"
-              : total > balance
-                ? "Insufficient pass balance"
-                : "Confirm & pay " + rupees(total)}
+              : paymentMethod === "online"
+                ? "Pay " + rupees(total) + " online"
+                : total > balance
+                  ? "Insufficient pass balance"
+                  : "Confirm & pay " + rupees(total)}
           </button>
+          {paymentMethod === "pass" && total > balance && (
+            <button
+              type="button"
+              className="btn outline full"
+              onClick={() => {
+                close();
+                c.go("pass");
+              }}
+            >
+              Recharge Student Pass
+            </button>
+          )}
         </>
       )}
     </Modal>
@@ -476,7 +637,8 @@ export function Orders() {
           </div>
           <h3>{o.lines.map((l: Data) => l.qty + " × " + l.name).join(", ")}</h3>
           <p>
-            {o.vendor} · {rupees(o.total)}
+            {o.vendor} · {rupees(o.total)} ·{" "}
+            {o.payment_method === "online" ? "Online payment" : "Campus Pass"}
           </p>
           <small>
             {o.building} · {o.point} · {niceDate(o.service_date)} · {o.slot}
@@ -553,6 +715,36 @@ export function Orders() {
           <p>
             {o.vendor} to {o.building} · {o.point}
           </p>
+          {o.status >= 0 && o.status < 3 && (
+            <small>
+              <Clock3 size={14} />{" "}
+              {o.status === 0
+                ? "Sent to kitchen · Est. prep ~" +
+                  Math.max(...o.lines.map((l: Data) => l.prep || 10)) +
+                  " min"
+                : o.status === 1
+                  ? "Kitchen is preparing your order (~" +
+                    Math.max(...o.lines.map((l: Data) => l.prep || 10)) +
+                    " min)"
+                  : "Packed & ready for delivery partner pickup"}
+            </small>
+          )}
+          {o.live_location && o.status >= 3 && o.status < 7 && (
+            <div className="notice">
+              <MapPin size={16} />
+              <span>
+                Live delivery GPS: {o.live_location.lat.toFixed(4)},{" "}
+                {o.live_location.lng.toFixed(4)} ·{" "}
+                <a
+                  href={`https://www.google.com/maps?q=${o.live_location.lat},${o.live_location.lng}`}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  Open in Google Maps
+                </a>
+              </span>
+            </div>
+          )}
           <div className="tracking">
             {stages.map((s, i) => (
               <div className={i <= o.status ? "done" : ""} key={s}>
