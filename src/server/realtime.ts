@@ -7,40 +7,93 @@ export type LiveLocation = {
   partner: string;
 };
 
-const clients = new Set<ReadableStreamDefaultController<Uint8Array>>();
+export type StreamRecipient = {
+  userId: string;
+  role: string;
+  vendorId?: string | null;
+};
+
+export type EventScope = {
+  studentId?: string;
+  studentIds?: string[];
+  vendorId?: string;
+  partnerId?: string;
+};
+
+type Client = {
+  ctrl: ReadableStreamDefaultController<Uint8Array>;
+  recipient: StreamRecipient;
+};
+
+const clients = new Set<Client>();
 const locations = new Map<string, LiveLocation>();
 const encoder = new TextEncoder();
 
-export function setLiveLocation(loc: LiveLocation) {
+function matches(recipient: StreamRecipient, scope?: EventScope) {
+  if (!scope) return true;
+  if (recipient.role === "admin") return true;
+  if (recipient.role === "student") {
+    if (scope.studentId && recipient.userId === scope.studentId) return true;
+    if (scope.studentIds && scope.studentIds.includes(recipient.userId))
+      return true;
+    return false;
+  }
+  if (recipient.role === "canteen")
+    return Boolean(scope.vendorId && recipient.vendorId === scope.vendorId);
+  if (recipient.role === "delivery")
+    return Boolean(scope.partnerId && recipient.userId === scope.partnerId);
+  return false;
+}
+
+export function setLiveLocation(loc: LiveLocation, scope?: EventScope) {
   locations.set(loc.batch, loc);
-  broadcast("location", loc);
+  broadcast("location", loc, scope);
 }
 
 export function getLiveLocation(batch: string) {
   return locations.get(batch) || null;
 }
 
-export function broadcast(event: string, data: Record<string, unknown> = {}) {
+export function broadcast(
+  event: string,
+  data: Record<string, unknown> = {},
+  scope?: EventScope,
+) {
   if (!clients.size) return;
   const payload = encoder.encode(
     `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`,
   );
-  for (const ctrl of clients) {
+  for (const client of clients) {
+    if (!matches(client.recipient, scope)) continue;
     try {
-      ctrl.enqueue(payload);
+      client.ctrl.enqueue(payload);
     } catch {
-      clients.delete(ctrl);
+      clients.delete(client);
     }
   }
 }
 
-export function subscribe() {
-  let active: ReadableStreamDefaultController<Uint8Array> | null = null;
+export function emitOrderEvent(
+  kind: string,
+  data: {
+    orderId?: string;
+    batchId?: string;
+    status?: number;
+    paymentStatus?: string;
+    eventTime: string;
+  },
+  scope?: EventScope,
+) {
+  broadcast("sync", { kind, ...data }, scope);
+}
+
+export function subscribe(recipient: StreamRecipient) {
+  let active: Client | null = null;
   let timer: ReturnType<typeof setInterval> | undefined;
   const stream = new ReadableStream<Uint8Array>({
     start(ctrl) {
-      active = ctrl;
-      clients.add(ctrl);
+      active = { ctrl, recipient };
+      clients.add(active);
       ctrl.enqueue(
         encoder.encode(
           `event: connected\ndata: ${JSON.stringify({ at: new Date().toISOString() })}\n\n`,
@@ -51,7 +104,7 @@ export function subscribe() {
           ctrl.enqueue(encoder.encode(": ping\n\n"));
         } catch {
           clearInterval(timer);
-          clients.delete(ctrl);
+          if (active) clients.delete(active);
         }
       }, 25000);
     },

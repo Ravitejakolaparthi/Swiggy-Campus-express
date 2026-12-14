@@ -1057,9 +1057,11 @@ export async function seed(db: D1Database) {
     add("points", "id building_id name capacity", [id + "-p", id, point, 48]);
   }
   for (const a of [
+    ["morning", "10:30 AM – 11:00 AM", 630, 660, 610],
     ["early", "12:15 PM – 1:00 PM", 735, 780, 710],
     ["lunch", "1:00 PM – 1:45 PM", 780, 825, 755],
     ["late", "2:00 PM – 2:45 PM", 840, 885, 815],
+    ["evening", "4:15 PM – 5:00 PM", 975, 1020, 955],
   ])
     add("slots", "id label start_min end_min cutoff", a);
   for (const v of vendors)
@@ -1134,13 +1136,13 @@ export async function seed(db: D1Database) {
         prep,
         1,
         0,
-        "early,lunch,late",
+        "morning,early,lunch,late,evening",
         "/images/" + photo + ".jpg",
         rating,
         desc,
       ],
     );
-  const service = nextDate(755),
+  const service = clock().day,
     timestamp = new Date().toISOString();
   add("passes", "user_id balance", ["student", 0]);
   for (let d = 3; d >= 0; d--) {

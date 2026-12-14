@@ -30,7 +30,7 @@ import {
   MealCard,
   Stat,
 } from "./common";
-import { rupees, stages, type Data } from "../shared";
+import { paymentStatusLabel, rupees, stages, type Data } from "../shared";
 export function Profile() {
   const c = useCampus(),
     u = c.user!;
@@ -51,7 +51,7 @@ export function Profile() {
           <div className="eyebrow">
             <GraduationCap size={16} /> STUDENT PORTAL
           </div>
-          <h1>Lunch for {u.name.split(" ")[0]}.</h1>
+          <h1>Welcome back, {u.name.split(" ")[0]}</h1>
           <p>
             {u.name} · {c.catalog.colleges[0].name}
           </p>
@@ -151,58 +151,67 @@ export function Pass() {
   const balance = c.overview.pass?.balance || 0;
   const claimed = Boolean(c.overview.firstPassClaimed);
   const [amount, setAmount] = useState(500);
+  const [payModal, setPayModal] = useState<"first" | "topup" | null>(null);
+  const [channel, setChannel] = useState<"upi" | "card" | "netbanking">("upi");
+  const [payRef, setPayRef] = useState("aarav@upi");
+  const [paying, setPaying] = useState(false);
+  const [payErr, setPayErr] = useState("");
+  const [receipt, setReceipt] = useState<Data | null>(null);
+
+  function openPay(mode: "first" | "topup") {
+    setPayErr("");
+    setReceipt(null);
+    setPayModal(mode);
+  }
+
   return (
     <div className="portal">
       <div className="eyebrow">
-        <Ticket size={16} /> STUDENT PASS WALLET
+        <Ticket size={16} /> CAMPUS FOOD PASS
       </div>
-      <h1>Student Pass</h1>
+      <h1>Campus Food Pass</h1>
       <p className="lead">
-        Recharge your Student Pass before ordering and pay seamlessly at
-        checkout.
+        Buy your Student Pass once (pay ₹1,000, get ₹1,200 balance) and recharge
+        anytime to pay for campus meals in one tap.
       </p>
       <div className="pass-layout">
         <div className="passcard">
           <div className="between">
-            <Ticket /> STUDENT PASS
+            <span>
+              <Ticket size={16} /> CAMPUS FOOD PASS
+            </span>
+            <small>{claimed ? "ACTIVE PASS ✓" : "NOT ACTIVATED"}</small>
           </div>
           <small>Available balance</small>
           <strong>{rupees(balance)}</strong>
           <div className="between">
             <span>{c.user?.name}</span>
-            <small>Prepaid campus wallet</small>
+            <small>Prepaid student wallet</small>
           </div>
         </div>
         <div className="panel">
           {!claimed ? (
             <>
-              <span className="eyebrow">FIRST PASS CLAIM OFFER</span>
-              <h3>Pay ₹900, get ₹1,000 balance</h3>
+              <span className="eyebrow">STEP 1 · BUY FIRST STUDENT PASS</span>
+              <h3>Pay ₹1,000, get ₹1,200 balance</h3>
               <p>
-                Claim your first Student Pass to get <strong>₹100 free</strong>{" "}
-                credited immediately to your pass wallet.
+                Activate your Campus Food Pass for{" "}
+                <strong>₹1,000</strong> and get{" "}
+                <strong>₹200 free bonus</strong> credited immediately.
               </p>
               <button
                 className="btn primary full"
                 disabled={c.busy}
-                onClick={() =>
-                  c.act(
-                    "student/pass",
-                    { mode: "first" },
-                    "Student Pass activated! ₹1,000 credited (₹100 bonus).",
-                  )
-                }
+                onClick={() => openPay("first")}
               >
-                {c.busy
-                  ? "Processing…"
-                  : "Claim First Student Pass · Pay ₹900 for ₹1,000"}
+                Buy Student Pass · Pay ₹1,000 for ₹1,200
               </button>
             </>
           ) : (
             <>
-              <span className="eyebrow">FIRST PASS CLAIMED ✓</span>
-              <h3>Recharge Student Pass</h3>
-              <p>Add balance to your Student Pass before placing meal orders.</p>
+              <span className="eyebrow">PASS ACTIVE · RECHARGE ANYTIME</span>
+              <h3>Recharge Campus Food Pass</h3>
+              <p>Top up your pass balance before placing meal orders.</p>
               <div className="chips">
                 {[200, 500, 1000].map((v) => (
                   <button
@@ -212,6 +221,7 @@ export function Pass() {
                     onClick={() => setAmount(v)}
                   >
                     {rupees(v)}
+                    {v === 500 ? " (+₹25)" : v === 1000 ? " (+₹100)" : ""}
                   </button>
                 ))}
               </div>
@@ -229,37 +239,227 @@ export function Pass() {
               <button
                 className="btn primary full"
                 disabled={c.busy || amount < 50 || amount > 5000}
-                onClick={() =>
-                  c.act(
-                    "student/pass",
-                    { mode: "topup", amount },
-                    "Recharged " + rupees(amount) + " to your Student Pass.",
-                  )
-                }
+                onClick={() => openPay("topup")}
               >
-                {c.busy
-                  ? "Recharging…"
-                  : "Recharge " + rupees(Math.max(0, amount || 0))}
+                Recharge {rupees(Math.max(0, amount || 0))}
+                {amount >= 1000
+                  ? " (Get " + rupees(amount + 100) + ")"
+                  : amount >= 500
+                    ? " (Get " + rupees(amount + 25) + ")"
+                    : ""}
               </button>
             </>
           )}
           <hr />
-          <h3>Pass benefits</h3>
+          <h3>Pass offers & benefits</h3>
           <p>
-            <Check size={16} /> Zero campus collection fees
+            <Check size={16} /> <strong>First Pass Offer:</strong> Pay ₹1,000 →
+            Get ₹1,200 (₹200 free){claimed ? " — Claimed ✓" : ""}
           </p>
           <p>
-            <Check size={16} /> Full refund before preparation starts
+            <Check size={16} /> <strong>Recharge Bonus:</strong> ₹500 → ₹525
+            (+₹25) · ₹1,000 → ₹1,100 (+₹100)
           </p>
           <p>
-            <Check size={16} /> Eligible across all campus canteens
+            <Check size={16} /> <strong>Dosa Cashback:</strong> Earn ₹5 back per
+            Masala Dosa after collection
           </p>
-          <small>
-            Pass offer · Earn ₹5 back for each Masala Dosa after verified
-            collection. The reward appears in your pass history.
-          </small>
+          <p>
+            <Check size={16} /> Zero campus collection fees across all 11
+            canteens
+          </p>
         </div>
       </div>
+      {payModal && (
+        <Modal
+          title={
+            receipt
+              ? "Pass payment successful"
+              : payModal === "first"
+                ? "Buy Campus Food Pass"
+                : "Recharge Campus Food Pass"
+          }
+          close={() => {
+            if (!paying) {
+              setPayModal(null);
+              setReceipt(null);
+            }
+          }}
+        >
+          {receipt ? (
+            <>
+              <div className="notice">
+                <Check size={18} />
+                <span>
+                  {rupees(receipt.credited)} credited to your Campus Food Pass!
+                </span>
+              </div>
+              <div className="totals">
+                <span>
+                  Transaction ID<b className="ref">{receipt.id}</b>
+                </span>
+                <span>
+                  Paid via<b>{receipt.channel}</b>
+                </span>
+                <span>
+                  Amount paid<b>{rupees(receipt.paid)}</b>
+                </span>
+                {receipt.bonus > 0 && (
+                  <span>
+                    First pass bonus<b>+{rupees(receipt.bonus)} FREE</b>
+                  </span>
+                )}
+                <span className="grand">
+                  New pass balance<b>{rupees(receipt.balance)}</b>
+                </span>
+              </div>
+              <div className="actions">
+                <button
+                  className="btn primary full"
+                  onClick={() => {
+                    setPayModal(null);
+                    setReceipt(null);
+                    c.go("menu");
+                  }}
+                >
+                  Browse meals & order now
+                </button>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="totals">
+                {payModal === "first" ? (
+                  <>
+                    <span>
+                      Student Pass price<b>₹1,000</b>
+                    </span>
+                    <span>
+                      Free bonus credit<b>+₹200</b>
+                    </span>
+                    <span>
+                      Total credited to pass<b>₹1,200</b>
+                    </span>
+                    <span className="grand">
+                      Amount to pay<b>₹1,000</b>
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <span>
+                      Current balance<b>{rupees(balance)}</b>
+                    </span>
+                    <span>
+                      Recharge amount<b>+{rupees(amount)}</b>
+                    </span>
+                    {(amount >= 500) && (
+                      <span>
+                        Recharge bonus
+                        <b>+{rupees(amount >= 1000 ? 100 : 25)} FREE</b>
+                      </span>
+                    )}
+                    <span>
+                      Balance after recharge
+                      <b>
+                        {rupees(
+                          balance +
+                            amount +
+                            (amount >= 1000 ? 100 : amount >= 500 ? 25 : 0),
+                        )}
+                      </b>
+                    </span>
+                    <span className="grand">
+                      Amount to pay<b>{rupees(amount)}</b>
+                    </span>
+                  </>
+                )}
+              </div>
+              <label>
+                Pay using
+                <div className="chips" role="radiogroup" aria-label="Pay using">
+                  {(
+                    [
+                      ["upi", "UPI (GPay / PhonePe)"],
+                      ["card", "Debit / Credit Card"],
+                      ["netbanking", "Net Banking"],
+                    ] as const
+                  ).map(([id, label]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      className={"chip" + (channel === id ? " on" : "")}
+                      onClick={() => {
+                        setChannel(id);
+                        setPayRef(
+                          id === "upi"
+                            ? "aarav@upi"
+                            : id === "card"
+                              ? "•••• 4242"
+                              : "SBI NetBanking",
+                        );
+                      }}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </label>
+              <label>
+                {channel === "upi"
+                  ? "UPI ID"
+                  : channel === "card"
+                    ? "Card reference"
+                    : "Bank name"}
+                <input
+                  value={payRef}
+                  onChange={(e) => setPayRef(e.target.value)}
+                  maxLength={60}
+                  placeholder={
+                    channel === "upi" ? "name@upi" : "Enter payment reference"
+                  }
+                />
+              </label>
+              {payErr && (
+                <div className="error" role="alert">
+                  {payErr}
+                </div>
+              )}
+              <button
+                className="btn primary full"
+                disabled={paying || !payRef.trim()}
+                onClick={async () => {
+                  if (paying) return;
+                  setPaying(true);
+                  setPayErr("");
+                  try {
+                    const res = await api("student/pass", {
+                      mode: payModal,
+                      amount: payModal === "topup" ? amount : 1000,
+                      channel,
+                      paymentRef: payRef.trim(),
+                    });
+                    setReceipt(res);
+                    await c.refresh();
+                    c.toast(
+                      payModal === "first"
+                        ? "Campus Food Pass activated! ₹1,200 credited."
+                        : `Recharged ${rupees(amount)} to your Campus Food Pass.`,
+                    );
+                  } catch (e) {
+                    setPayErr((e as Error).message);
+                  } finally {
+                    setPaying(false);
+                  }
+                }}
+              >
+                {paying
+                  ? "Processing payment…"
+                  : `Pay ${rupees(payModal === "first" ? 1000 : amount)}`}
+              </button>
+            </>
+          )}
+        </Modal>
+      )}
       <h2>Pass transactions</h2>
       <div className="panel">
         {!c.overview.ledger?.length ? (
@@ -567,7 +767,9 @@ export function Checkout({ close }: { close: () => void }) {
                 c.go("pass");
               }}
             >
-              Recharge Student Pass
+              {c.overview.firstPassClaimed
+                ? "Recharge Campus Food Pass"
+                : "Buy Campus Food Pass (Pay ₹1,000 → Get ₹1,200)"}
             </button>
           )}
         </>
@@ -581,7 +783,8 @@ export function Orders() {
     [selected, S] = useState<string | null>(null),
     [support, U] = useState<string | null>(null),
     [report, R] = useState(""),
-    [cancel, C] = useState<string | null>(null);
+    [cancel, C] = useState<string | null>(null),
+    [cancelReason, CR] = useState("");
   const orders: Data[] = c.overview.orders || [];
   const o = orders.find((o) => o.id === selected);
   const shown = orders.filter(
@@ -638,7 +841,8 @@ export function Orders() {
           <h3>{o.lines.map((l: Data) => l.qty + " × " + l.name).join(", ")}</h3>
           <p>
             {o.vendor} · {rupees(o.total)} ·{" "}
-            {o.payment_method === "online" ? "Online payment" : "Campus Pass"}
+            {o.payment_method === "online" ? "Online payment" : "Campus Pass"} ·{" "}
+            {paymentStatusLabel(o.payment_status)}
           </p>
           <small>
             {o.building} · {o.point} · {niceDate(o.service_date)} · {o.slot}
@@ -715,6 +919,20 @@ export function Orders() {
           <p>
             {o.vendor} to {o.building} · {o.point}
           </p>
+          <small>
+            Payment:{" "}
+            {o.payment_method === "online" ? "Online payment" : "Campus Pass"} ·{" "}
+            {paymentStatusLabel(o.payment_status)}
+            {o.refund_at
+              ? " · " +
+                new Date(o.refund_at).toLocaleTimeString("en-IN", {
+                  hour: "2-digit",
+                  minute: "2-digit",
+                  timeZone: "Asia/Kolkata",
+                })
+              : ""}
+            {o.cancel_reason ? " · " + o.cancel_reason : ""}
+          </small>
           {o.status >= 0 && o.status < 3 && (
             <small>
               <Clock3 size={14} />{" "}
@@ -806,8 +1024,27 @@ export function Orders() {
         </Modal>
       )}
       {cancel && (
-        <Modal title="Cancel this order?" close={() => C(null)}>
-          <p>The full payment for {cancel} will return to your Campus Pass.</p>
+        <Modal
+          title="Cancel this order?"
+          close={() => {
+            C(null);
+            CR("");
+          }}
+        >
+          <p>
+            Cancellations are allowed only before the kitchen starts preparing.
+            Campus Pass orders are refunded immediately; online orders enter
+            demo refund pending.
+          </p>
+          <label>
+            Reason (optional)
+            <input
+              value={cancelReason}
+              maxLength={200}
+              onChange={(e) => CR(e.target.value)}
+              placeholder="e.g. Change of schedule"
+            />
+          </label>
           <button
             className="btn primary"
             disabled={c.busy}
@@ -815,11 +1052,13 @@ export function Orders() {
               if (
                 await c.act(
                   "student/cancel",
-                  { order: cancel },
-                  "Order cancelled and pass refunded.",
+                  { order: cancel, reason: cancelReason },
+                  "Order cancelled.",
                 )
-              )
+              ) {
                 C(null);
+                CR("");
+              }
             }}
           >
             Confirm cancellation

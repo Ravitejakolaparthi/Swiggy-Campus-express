@@ -825,11 +825,17 @@ footer {
 }
 .portal,
 .student-intro {
-  padding-top: 36px;
+  padding-top: 20px;
 }
-.portal > h1,
-.student-intro h1 {
+.portal > h1 {
   margin: 8px 0;
+}
+.student-intro h1 {
+  font-size: clamp(1.35rem, 2.2vw, 1.75rem);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
+  margin: 4px 0 2px;
 }
 .lead {
   margin-top: 6px;
