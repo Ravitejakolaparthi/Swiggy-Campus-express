@@ -84,7 +84,11 @@ export async function connect(connectionString) {
   pool.on("error", (err) =>
     console.error("Database connection error", err.code),
   );
-  await pool.query(migration);
+  if (process.env.CAMPUS_SCHEMA_MANAGED === "true") {
+    await pool.query("SELECT id FROM campus.seed_versions LIMIT 1");
+  } else {
+    await pool.query(migration);
+  }
   return adapter(
     (s, a) => pool.query(s, a),
     async (fn) => {
