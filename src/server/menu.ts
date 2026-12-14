@@ -109,31 +109,55 @@ async function uploadPhoto(image: string, env: Row) {
     CLOUDINARY_API_KEY: key,
     CLOUDINARY_API_SECRET: secret,
   } = env;
+  const clean = (value: string) => value.trim().replace(/^(['"])(.*)\1$/, "$2");
   check(key && secret, "Image storage is not configured.", 503);
   const timestamp = String(Math.floor(Date.now() / 1000));
   const bytes = await crypto.subtle.digest(
     "SHA-256",
-    new TextEncoder().encode("timestamp=" + timestamp + secret),
+    new TextEncoder().encode("timestamp=" + timestamp + clean(secret)),
   );
   const signature = Array.from(new Uint8Array(bytes), (b) =>
     b.toString(16).padStart(2, "0"),
   ).join("");
+  const body = new FormData();
+  body.set("file", image);
+  body.set("timestamp", timestamp);
+  body.set("signature", signature);
+  body.set("api_key", clean(key));
   const response = await fetch(
     "https://api.cloudinary.com/v1_1/" +
-      encodeURIComponent(cloud) +
+      encodeURIComponent(clean(cloud)) +
       "/image/upload",
     {
       method: "POST",
-      body: new URLSearchParams({
-        file: image,
-        timestamp,
-        signature,
-        api_key: key,
-      }),
+      body,
       signal: AbortSignal.timeout(15000),
     },
   );
-  check(response.ok, "Photo upload failed.", 502);
+  if (!response.ok) {
+    const data = (await response.json().catch(() => null)) as Row | null;
+    const reason = String(data?.error?.message ?? "");
+    const category =
+      [
+        "invalid signature",
+        "unknown api key",
+        "invalid api key",
+        "invalid cloud name",
+        "cloud name",
+        "disabled",
+        "invalid image",
+        "invalid file",
+        "upload preset",
+        "timestamp",
+        "not allowed",
+        "api secret",
+        "unauthorized",
+        "invalid url",
+        "missing required parameter",
+      ].find((tag) => reason.toLowerCase().includes(tag)) ?? "other";
+    console.error("Cloudinary upload", response.status, category);
+    check(false, "Photo upload failed.", 502);
+  }
   const result = (await response.json()) as Row;
   check(
     result.secure_url?.startsWith("https://res.cloudinary.com/"),
