@@ -2,7 +2,7 @@
 
 ## Existing deployment
 
-Render tracks the deploy/supabase-render-vercel branch. Check the Vercel production branch before publishing changes. A preview deployment does not update the public site. The live frontend uses /api through the rewrite in vercel.json. Keep the Render hostname in that rule in sync with the service.
+Render and Vercel both track main for production. Push to main or merge a reviewed pull request there to publish changes. A preview deployment does not update the public site. The live frontend uses /api through the rewrite in vercel.json. Keep the Render hostname in that rule in sync with the service.
 
 Render connects to the Supabase session pooler on port 5432 using a restricted database login. Keep DATABASE_URL, PGPASSWORD and DB_CA in Render. CAMPUS_SCHEMA_MANAGED=true skips startup DDL. Apply database migrations in Supabase before deploying code that needs them. Never commit credentials or a local database.
 
