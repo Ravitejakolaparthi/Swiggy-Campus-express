@@ -136,7 +136,11 @@ async function uploadPhoto(image: string, env: Row) {
   );
   if (!response.ok) {
     const data = (await response.json().catch(() => null)) as Row | null;
-    const reason = String(data?.error?.message ?? "");
+    const reason = String(
+      data?.error?.message ?? response.headers.get("x-cld-error") ?? "",
+    )
+      .toLowerCase()
+      .replace(/[_-]+/g, " ");
     const category =
       [
         "invalid signature",
@@ -154,8 +158,33 @@ async function uploadPhoto(image: string, env: Row) {
         "unauthorized",
         "invalid url",
         "missing required parameter",
-      ].find((tag) => reason.toLowerCase().includes(tag)) ?? "other";
-    console.error("Cloudinary upload", response.status, category);
+        "cloudname",
+        "cloud",
+        "api key",
+        "signature",
+        "authentication",
+        "access denied",
+        "account",
+        "expired",
+        "credentials",
+        "not enabled",
+        "forbidden",
+        "not found",
+        "not active",
+        "blocked",
+        "restricted",
+        "invalid",
+        "missing",
+      ].find((tag) => reason.includes(tag)) ??
+      (reason ? "other" : "no message");
+    console.error(
+      "Cloudinary upload",
+      response.status,
+      category,
+      /^\d+$/.test(clean(key)) ? "numeric key" : "invalid key format",
+      /^[\w-]+$/.test(clean(cloud)) ? "simple name" : "invalid name format",
+      /[*•\s]/.test(clean(secret)) ? "masked or spaced secret" : "unmasked",
+    );
     check(false, "Photo upload failed.", 502);
   }
   const result = (await response.json()) as Row;
