@@ -9,38 +9,61 @@ import app from "../dist/server/index.js";
 test("Shared campus lunch workflow", async (t) => {
   const folder = mkdtempSync(join(tmpdir(), "campus-e2e-"));
   const file = join(folder, "workflow.sqlite");
-  let sql = new DatabaseSync(file);
-  sql.exec("PRAGMA foreign_keys=ON");
-  sql.exec(readFileSync("drizzle/0000_campus.sql", "utf8"));
-  function prepare(s, a = []) {
-    return {
-      bind(...v) {
-        return prepare(s, v);
-      },
-      async first() {
-        return sql.prepare(s).get(...a);
-      },
-      async all() {
-        return { results: sql.prepare(s).all(...a) };
-      },
-      run() {
-        return sql.prepare(s).run(...a);
+  const postgres = process.env.TEST_ENGINE === "pg";
+  let engine;
+  async function reopen() {
+    if (postgres) {
+      const { PGlite } = await import("@electric-sql/pglite");
+      engine = new PGlite(file);
+      await engine.exec(
+        (await import("../scripts/postgres.mjs")).migration +
+          " SET search_path TO campus,pg_catalog;",
+      );
+    } else {
+      engine = new DatabaseSync(file);
+      engine.exec("PRAGMA foreign_keys=ON");
+    }
+  }
+  await reopen();
+  if (!postgres) engine.exec(readFileSync("drizzle/0000_campus.sql", "utf8"));
+  const DB = postgres
+    ? (await import("../scripts/postgres.mjs")).adapter(
+        (s, a) => engine.query(s, a),
+        (fn) => engine.transaction((tx) => fn((s, a) => tx.query(s, a))),
+      )
+    : local();
+  function local() {
+    function prepare(s, a = []) {
+      return {
+        bind(...v) {
+          return prepare(s, v);
+        },
+        async first() {
+          return engine.prepare(s).get(...a);
+        },
+        async all() {
+          return { results: engine.prepare(s).all(...a) };
+        },
+        run() {
+          return engine.prepare(s).run(...a);
+        },
+      };
+    }
+    const DB = {
+      prepare,
+      async batch(q) {
+        engine.exec("BEGIN IMMEDIATE");
+        try {
+          q.forEach((x) => x.run());
+          engine.exec("COMMIT");
+        } catch (e) {
+          engine.exec("ROLLBACK");
+          throw e;
+        }
       },
     };
+    return DB;
   }
-  const DB = {
-    prepare,
-    async batch(q) {
-      sql.exec("BEGIN IMMEDIATE");
-      try {
-        q.forEach((x) => x.run());
-        sql.exec("COMMIT");
-      } catch (e) {
-        sql.exec("ROLLBACK");
-        throw e;
-      }
-    },
-  };
   const users = {};
   async function call(path, role, body) {
     const headers = {
@@ -67,8 +90,8 @@ test("Shared campus lunch workflow", async (t) => {
     assert.equal(r.status, 200, JSON.stringify(r.data));
     return r.data;
   }
-  t.after(() => {
-    sql.close();
+  t.after(async () => {
+    await engine.close();
     rmSync(folder, { recursive: true, force: true });
   });
   for (const role of [
@@ -300,9 +323,8 @@ test("Shared campus lunch workflow", async (t) => {
   await t.test(
     "Persisted order, pass and session survive database reopen",
     async () => {
-      sql.close();
-      sql = new DatabaseSync(file);
-      sql.exec("PRAGMA foreign_keys=ON");
+      await engine.close();
+      await reopen();
       const s = await view("student");
       assert.equal(s.pass.balance, 965);
       assert.equal(s.orders.find((o) => o.id === order).status, 7);
@@ -377,11 +399,15 @@ test("Shared campus lunch workflow", async (t) => {
         ["points", "ratan-tata-p"],
         ["vendors", "main"],
       ]) {
-        const old = sql
-          .prepare("SELECT capacity FROM " + table + " WHERE id=?")
-          .get(id).capacity;
+        const old = (
+          await DB.prepare("SELECT capacity FROM " + table + " WHERE id=?")
+            .bind(id)
+            .first()
+        ).capacity;
         try {
-          sql.prepare("UPDATE " + table + " SET capacity=1 WHERE id=?").run(id);
+          await DB.prepare("UPDATE " + table + " SET capacity=1 WHERE id=?")
+            .bind(id)
+            .run();
           assert.equal(
             (
               await call("student/checkout", "student", {
@@ -392,9 +418,9 @@ test("Shared campus lunch workflow", async (t) => {
             409,
           );
         } finally {
-          sql
-            .prepare("UPDATE " + table + " SET capacity=? WHERE id=?")
-            .run(old, id);
+          await DB.prepare("UPDATE " + table + " SET capacity=? WHERE id=?")
+            .bind(old, id)
+            .run();
         }
       }
       assert.equal(
@@ -489,7 +515,9 @@ test("Shared campus lunch workflow", async (t) => {
       });
       assert.equal(x.source, "campus");
       assert.equal(x.items[0].price, 75);
-      sql.prepare("UPDATE menu SET enabled=0 WHERE name LIKE '%Fried Rice%'").run();
+      await DB.prepare(
+        "UPDATE menu SET enabled=0 WHERE name LIKE '%Fried Rice%'",
+      ).run();
       try {
         const a = await ok("student/assistant", "student", {
           message: "Fried Rice under ₹100 near K. L. Rao Bhavan",
@@ -497,7 +525,9 @@ test("Shared campus lunch workflow", async (t) => {
         assert(a.message.includes("alternatives"));
         assert(a.items.every((i) => i.id !== "rice" && i.price <= 100));
       } finally {
-        sql.prepare("UPDATE menu SET enabled=1 WHERE name LIKE '%Fried Rice%'").run();
+        await DB.prepare(
+          "UPDATE menu SET enabled=1 WHERE name LIKE '%Fried Rice%'",
+        ).run();
       }
     },
   );
@@ -642,7 +672,9 @@ test("Shared campus lunch workflow", async (t) => {
         { DB },
       );
       assert.equal(streamRes.status, 200);
-      assert(streamRes.headers.get("content-type").includes("text/event-stream"));
+      assert(
+        streamRes.headers.get("content-type").includes("text/event-stream"),
+      );
       await streamRes.body?.cancel();
       await ok("delivery/location", "delivery", {
         batch,
@@ -677,10 +709,7 @@ test("Shared campus lunch workflow", async (t) => {
       await ok("canteen/reject", "canteen", { order: placed.id });
       const after = await view("student");
       assert.equal(after.pass.balance, before.pass.balance);
-      assert.equal(
-        after.orders.find((o) => o.id === placed.id).status,
-        -1,
-      );
+      assert.equal(after.orders.find((o) => o.id === placed.id).status, -1);
       assert(after.notifications.some((n) => n.order_id === placed.id));
       assert.equal(
         (await ok("catalog")).menu.find((m) => m.id === "rice").stock,
