@@ -1,10 +1,14 @@
 # Campus Express • Free-tier demo
 
-This update targets main at a7369e2. Apply it directly to the original checkout. It replaces the earlier paid-disk package. Do not commit .env, credentials or a local database.
+## Existing deployment
 
-## 1. Connect the code
+Render tracks the deploy/supabase-render-vercel branch. Check the Vercel production branch before publishing changes. A preview deployment does not update the public site. The live frontend uses /api through the rewrite in vercel.json. Keep the Render hostname in that rule in sync with the service.
 
-Extract the ZIP into a clean checkout, preserving folders. Review the changed files in GitHub Desktop, commit on a branch and merge into main. On Node 24 you can verify locally with npm ci, npm run build, npm run typecheck, npm test and npm run test:pg. The second suite uses embedded PostgreSQL (PGlite). npm start without DATABASE_URL still runs local SQLite.
+Render connects to the Supabase session pooler on port 5432 using a restricted database login. Keep DATABASE_URL, PGPASSWORD and DB_CA in Render. CAMPUS_SCHEMA_MANAGED=true skips startup DDL. Apply database migrations in Supabase before deploying code that needs them. Never commit credentials or a local database.
+
+## Local verification
+
+On Node 24 you can verify locally with npm ci, npm run build, npm run typecheck, npm test and npm run test:pg. The second suite uses embedded PostgreSQL (PGlite). npm start without DATABASE_URL still runs local SQLite.
 
 ## 2. Create a dedicated Supabase Free project
 
@@ -18,7 +22,7 @@ At https://dashboard.render.com select New → Blueprint and connect the repo on
 
 ## 4. Deploy Vercel
 
-In vercel.json replace https://REPLACE-ME.onrender.com with the Render service URL without a trailing slash. Keep /api/:path* intact. Commit to main. At https://vercel.com/new import the same repo, root ./, framework Other, Node 24.x, production branch main. The config builds dist/client and proxies API requests. Set Render PUBLIC_ORIGIN to the stable HTTPS Vercel production origin without a path and redeploy. Use this exact domain for login. Preview URLs will fail POST checks.
+For a new instance, replace the existing Render origin in vercel.json with the Render service URL without a trailing slash. Keep /api/:path* intact. Commit to main. At https://vercel.com/new import the same repo, root ./, framework Other, Node 24.x, production branch main. The config builds dist/client and proxies API requests. Set Render PUBLIC_ORIGIN to the stable HTTPS Vercel production origin without a path and redeploy. Use this exact domain for login. Preview URLs will fail POST checks.
 
 ## 5. Photos and access
 
