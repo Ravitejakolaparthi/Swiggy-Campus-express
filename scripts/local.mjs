@@ -132,7 +132,6 @@ server.listen(
   process.env.HOST || "127.0.0.1",
   () =>
     console.log(
-      "Swiggy Campus Express is running at http://127.0.0.1:" +
-        server.address().port,
+      `Swiggy Campus Express listening on ${server.address().address}:${server.address().port}`,
     ),
 );
