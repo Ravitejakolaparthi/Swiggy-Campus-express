@@ -1,3 +1,5 @@
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { createServer } from "node:http";
 import { DatabaseSync } from "node:sqlite";
 import { mkdirSync, readFileSync, existsSync, statSync } from "node:fs";
@@ -5,50 +7,61 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import app from "../dist/server/index.js";
 const root = fileURLToPath(new URL("../", import.meta.url));
-const file = process.env.CAMPUS_DB || path.join(root, ".data/campus.sqlite");
-if (file !== ":memory:") mkdirSync(path.dirname(file), { recursive: true });
-const db = new DatabaseSync(file);
-db.exec(
-  "PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000",
-);
 if (
-  !db
-    .prepare(
-      "SELECT name FROM sqlite_master WHERE type='table' AND name='seed_versions'",
-    )
-    .get()
+  process.env.RENDER &&
+  (!process.env.DATABASE_URL || !process.env.PUBLIC_ORIGIN)
 )
-  db.exec(readFileSync(path.join(root, "drizzle/0000_campus.sql"), "utf8"));
-function prepare(text, args = []) {
-  return {
-    bind(...values) {
-      return prepare(text, values);
-    },
-    async first() {
-      return db.prepare(text).get(...args) || null;
-    },
-    async all() {
-      return { results: db.prepare(text).all(...args) };
-    },
-    run() {
-      return db.prepare(text).run(...args);
+  throw new Error("Set DATABASE_URL and PUBLIC_ORIGIN in Render");
+const DB = process.env.DATABASE_URL
+  ? await (await import("./postgres.mjs")).connect(process.env.DATABASE_URL)
+  : sqlite();
+function sqlite() {
+  const file = process.env.CAMPUS_DB || path.join(root, ".data/campus.sqlite");
+  if (file !== ":memory:") mkdirSync(path.dirname(file), { recursive: true });
+  const db = new DatabaseSync(file);
+  db.exec(
+    "PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000",
+  );
+  if (
+    !db
+      .prepare(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='seed_versions'",
+      )
+      .get()
+  )
+    db.exec(readFileSync(path.join(root, "drizzle/0000_campus.sql"), "utf8"));
+  function prepare(text, args = []) {
+    return {
+      bind(...values) {
+        return prepare(text, values);
+      },
+      async first() {
+        return db.prepare(text).get(...args) || null;
+      },
+      async all() {
+        return { results: db.prepare(text).all(...args) };
+      },
+      run() {
+        return db.prepare(text).run(...args);
+      },
+    };
+  }
+  const DB = {
+    prepare,
+    async batch(stmts) {
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        const out = stmts.map((stmt) => stmt.run());
+        db.exec("COMMIT");
+        return out;
+      } catch (e) {
+        db.exec("ROLLBACK");
+        throw e;
+      }
     },
   };
+  return DB;
 }
-const DB = {
-  prepare,
-  async batch(stmts) {
-    db.exec("BEGIN IMMEDIATE");
-    try {
-      const out = stmts.map((stmt) => stmt.run());
-      db.exec("COMMIT");
-      return out;
-    } catch (e) {
-      db.exec("ROLLBACK");
-      throw e;
-    }
-  },
-};
 const types = {
   ".js": "text/javascript",
   ".css": "text/css",
@@ -91,7 +104,10 @@ const server = createServer(async (req, res) => {
       }
       chunks.push(c);
     }
-    const url = "http://" + req.headers.host + req.url;
+    const url =
+      (process.env.PUBLIC_ORIGIN
+        ? new URL(process.env.PUBLIC_ORIGIN).origin
+        : "http://" + req.headers.host) + req.url;
     const r = await app.fetch(
       new Request(url, {
         method: req.method,
@@ -101,16 +117,22 @@ const server = createServer(async (req, res) => {
       { ...process.env, DB, ASSETS },
     );
     res.writeHead(r.status, Object.fromEntries(r.headers));
-    res.end(Buffer.from(await r.arrayBuffer()));
+    if (r.body) await pipeline(Readable.fromWeb(r.body), res);
+    else res.end();
   } catch (e) {
+    if (res.destroyed) return;
+    if (res.headersSent) return res.destroy();
     console.error(e.message);
     res.writeHead(500);
     res.end("Request failed");
   }
 });
-server.listen(Number(process.env.PORT || 4173), "127.0.0.1", () =>
-  console.log(
-    "Swiggy Campus Express is running at http://127.0.0.1:" +
-      server.address().port,
-  ),
+server.listen(
+  Number(process.env.PORT || 4173),
+  process.env.HOST || "127.0.0.1",
+  () =>
+    console.log(
+      "Swiggy Campus Express is running at http://127.0.0.1:" +
+        server.address().port,
+    ),
 );
