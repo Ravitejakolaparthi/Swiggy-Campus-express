@@ -6,25 +6,27 @@ import {
   ScanLine,
   Store,
   Flag,
-  Route,
   Check,
   Clock3,
   Navigation,
 } from "lucide-react";
-import { api } from "./api";
 import { useCampus } from "./context";
+import { api } from "./api";
 import { Stat, Empty, Pill, Modal, niceDate } from "./common";
 import type { Data } from "../shared";
+
 export function Delivery() {
   const c = useCampus();
-  const [finished, F] = useState(false),
-    [batchId, B] = useState<string | null>(null),
+  const [tab, T] = useState<"ready" | "active" | "done">("ready"),
+    [vendor, G] = useState(""),
+    [slotFilter, SL] = useState(""),
     [verify, V] = useState<Data | null>(null),
     [code, K] = useState(""),
     [partner, P] = useState(""),
-    [vendor, G] = useState(""),
+    [gateOrder, GO] = useState<Data | null>(null),
     [sharing, S] = useState<string | null>(null);
   const watchRef = useRef<number | null>(null);
+
   function stopShare() {
     if (watchRef.current !== null && navigator.geolocation) {
       navigator.geolocation.clearWatch(watchRef.current);
@@ -33,7 +35,13 @@ export function Delivery() {
     S(null);
   }
   useEffect(() => () => stopShare(), []);
-  async function sendLocation(id: string, lat: number, lng: number, accuracy?: number) {
+
+  async function sendLocation(
+    id: string,
+    lat: number,
+    lng: number,
+    accuracy?: number,
+  ) {
     try {
       await api("delivery/location", { batch: id, lat, lng, accuracy });
     } catch (e) {
@@ -41,6 +49,7 @@ export function Delivery() {
       stopShare();
     }
   }
+
   function toggleShare(id: string) {
     if (sharing === id) {
       stopShare();
@@ -71,194 +80,232 @@ export function Delivery() {
       { enableHighAccuracy: true, maximumAge: 5000, timeout: 10000 },
     );
   }
-  const all: Data[] = c.overview.batches || [],
-    active = all.filter((b) => b.orders.some((o: Data) => o.status < 7)),
-    done = all.filter((b) => b.orders.every((o: Data) => o.status === 7));
-  const list = finished ? done : active;
-  const b = all.find((b) => b.id === batchId);
-  const orders: Data[] = b?.orders || [];
-  const pending = orders.filter((o) => o.status < 7);
-  const state = pending[0]?.status;
-  const together = pending.length && pending.every((o) => o.status === state);
+
+  const batches: Data[] = c.overview.batches || [];
+  const allOrders: Data[] = batches.flatMap((b) =>
+    b.orders.map((o: Data) => ({ ...o, batchMeta: b })),
+  );
+  const readyOrders = allOrders.filter((o) => o.status === 2);
+  const pickedUpOrders = allOrders.filter(
+    (o) => o.status >= 3 && o.status < 7,
+  );
+  const kitchenOrders = allOrders.filter((o) => o.status < 2);
+  const doneOrders = allOrders.filter((o) => o.status === 7);
+
+  const list =
+    tab === "ready"
+      ? readyOrders
+      : tab === "active"
+        ? pickedUpOrders
+        : doneOrders;
+  const shown = list.filter(
+    (o) =>
+      (!vendor || o.vendor === vendor) &&
+      (!slotFilter || o.slot_id === slotFilter),
+  );
+  const canteenNames = [...new Set(allOrders.map((o) => o.vendor))];
+
   function prompt(o: Data, packet: boolean) {
     V({ o, packet });
     K("");
     P("");
   }
+
   return (
     <div className="portal">
       <div className="eyebrow">
         <Bike size={17} /> DELIVERY PARTNER
       </div>
-      <h1>Scheduled lunch routes</h1>
+      <h1>Canteen pickups & deliveries</h1>
       <p className="lead">
-        Collect labelled packets, follow your building route and verify each
-        student handover.
+        Orders appear here as soon as a canteen marks them ready. Collect from
+        the canteen, mark picked up, and hand over to the student.
       </p>
       <div className="stats">
-        <Stat label="Assigned batches" value={active.length} />
+        <Stat label="Ready at canteens" value={readyOrders.length} />
+        <Stat label="Picked up / delivering" value={pickedUpOrders.length} />
+        <Stat label="Preparing at kitchens" value={kitchenOrders.length} />
         <Stat
-          label="Packets pending pickup"
-          value={active.reduce((n, b) => n + b.packets - b.verified, 0)}
+          label="Canteens with pickups"
+          value={new Set(readyOrders.map((o) => o.vendor)).size}
         />
-        <Stat
-          label="Vendors to visit"
-          value={
-            new Set(
-              active.flatMap((b) =>
-                b.orders
-                  .filter((o: Data) => o.status < 3)
-                  .map((o: Data) => o.vendor),
-              ),
-            ).size
-          }
-        />
-        <Stat
-          label="Building stops"
-          value={new Set(active.map((b) => b.building)).size}
-        />
-        <Stat
-          label="Completed handovers"
-          value={all.reduce(
-            (n, b) => n + b.orders.filter((o: Data) => o.status === 7).length,
-            0,
-          )}
-        />
+        <Stat label="Delivered today" value={doneOrders.length} />
       </div>
+
       <div className="tabs">
-        <button className={!finished ? "active" : ""} onClick={() => F(false)}>
-          Pending routes
+        <button
+          className={tab === "ready" ? "active" : ""}
+          onClick={() => T("ready")}
+        >
+          Ready at canteens ({readyOrders.length})
         </button>
-        <button className={finished ? "active" : ""} onClick={() => F(true)}>
-          Completed routes
+        <button
+          className={tab === "active" ? "active" : ""}
+          onClick={() => T("active")}
+        >
+          Picked up & delivering ({pickedUpOrders.length})
+        </button>
+        <button
+          className={tab === "done" ? "active" : ""}
+          onClick={() => T("done")}
+        >
+          Delivered ({doneOrders.length})
         </button>
       </div>
-      <div className="route-list">
-        {list.map((b) => (
-          <button
-            className="route-card"
-            key={b.id}
-            onClick={() => {
-              B(b.id);
-              G("");
-            }}
+
+      <div className="filter-panel compact">
+        <label>
+          Filter by time slot
+          <select
+            value={slotFilter}
+            onChange={(e) => SL(e.target.value)}
           >
-            <div className="route-icon">
-              <Route size={25} />
-            </div>
-            <div>
-              <small>
-                {niceDate(b.date)} · {b.slot}
-              </small>
-              <h3>{b.building}</h3>
-              <span>
-                <MapPin size={14} />
-                {b.point}
-              </span>
-            </div>
-            <div className="route-count">
-              <strong>{b.packets}</strong>
-              <small>packets</small>
-            </div>
-          </button>
-        ))}
+            <option value="">All time slots</option>
+            {c.catalog.slots.map((s: Data) => (
+              <option key={s.id} value={s.id}>
+                {s.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Filter by canteen
+          <select value={vendor} onChange={(e) => G(e.target.value)}>
+            <option value="">All canteens</option>
+            {canteenNames.map((n) => (
+              <option key={n}>{n}</option>
+            ))}
+          </select>
+        </label>
       </div>
-      {!list.length && <Empty>No routes in this view.</Empty>}
-      {b && (
-        <Modal wide title={b.building + " route"} close={() => B(null)}>
-          <p>
-            {niceDate(b.date)} · {b.slot} · {b.point}
-          </p>
-          <div className="route-diagram">
-            <Store />
-            <span /> <Bike />
-            <span />
-            <MapPin />
-          </div>
-          <small>Simulated route · vendor collection to building pickup</small>
-          <div className="notice">
-            <PackageCheck size={18} />
-            {b.verified} of {b.packets} packets verified
-          </div>
-          {pending.length > 0 && (
-            <div className="between">
-              <small>
-                <Navigation size={14} />{" "}
-                {b.live_location
-                  ? `Live GPS: ${b.live_location.lat.toFixed(4)}, ${b.live_location.lng.toFixed(4)}`
-                  : "Live GPS not shared yet"}
-              </small>
-              <button
-                type="button"
-                className={
-                  "btn small " + (sharing === b.id ? "dark" : "outline")
-                }
-                onClick={() => toggleShare(b.id)}
-              >
-                {sharing === b.id ? "Stop live GPS" : "Share live GPS"}
-              </button>
-            </div>
-          )}
-          <p>
-            {Object.entries(b.distribution)
-              .map(([k, v]) => k + " × " + v)
-              .join(" · ")}
-          </p>
-          {b.exception && <p>Authorized exception · {b.exception}</p>}
-          <label>
-            Vendor collection list
-            <select value={vendor} onChange={(e) => G(e.target.value)}>
-              <option value="">All vendors</option>
-              {[...new Set(orders.map((o) => o.vendor))].map((n) => (
-                <option key={n}>{n}</option>
-              ))}
-            </select>
-          </label>
-          {orders
-            .filter((o) => !vendor || o.vendor === vendor)
-            .map((o) => (
-              <article className="packet-row" key={o.id}>
-                <div className="between">
+
+      {!shown.length && (
+        <Empty>
+          {tab === "ready"
+            ? kitchenOrders.length
+              ? `No orders ready yet. ${kitchenOrders.length} order(s) are still being prepared at canteens.`
+              : "No orders waiting for pickup at any canteen."
+            : tab === "active"
+              ? "No picked-up orders in transit."
+              : "No completed deliveries yet."}
+        </Empty>
+      )}
+
+      <div className="panel">
+        {shown.map((o) => {
+          const b = o.batchMeta;
+          const batchActive = b.orders.filter((x: Data) => x.status < 7);
+          const together =
+            batchActive.length > 0 &&
+            batchActive.every((x: Data) => x.status === o.status);
+          return (
+            <article className="packet-row" key={o.id}>
+              <div className="between">
+                <div>
+                  <span className="eyebrow">
+                    <Store size={13} /> {o.vendor}
+                  </span>{" "}
                   <b className="ref">{o.id}</b>
-                  <Pill n={o.status} />
                 </div>
-                <p>
-                  {o.vendor} ·{" "}
-                  {o.lines.map((l: Data) => l.qty + " × " + l.name).join(", ")}
-                </p>
-                {o.status < 2 && (
-                  <small>
-                    {o.status === 0
-                      ? "Waiting for kitchen to accept"
-                      : "Kitchen is preparing this order in parallel"}
-                  </small>
-                )}
-                {o.route === "gate" && (
-                  <small>Main gate handover from outside partner</small>
-                )}
-                {o.route === "approved" && (
-                  <small>Approved outside partner · direct campus access</small>
-                )}
-                <div className="packet-codes">
-                  {o.packets.map((p: Data) => (
-                    <span key={p.code}>
-                      {p.verified_at ? (
-                        <Check size={13} />
-                      ) : (
-                        <ScanLine size={13} />
-                      )}{" "}
-                      {p.code}
-                    </span>
-                  ))}
-                </div>
+                <Pill n={o.status} />
+              </div>
+              <p>
+                {o.lines.reduce((n: number, l: Data) => n + l.qty, 0)} meals (
+                {o.lines.map((l: Data) => l.qty + " × " + l.name).join(", ")})
+              </p>
+              <small>
+                <MapPin size={13} /> Deliver to: <strong>{o.building}</strong> (
+                {o.point}) · {niceDate(o.service_date)} · {o.slot}
+              </small>
+              {o.note && <small>Handling note · {o.note}</small>}
+              {o.route === "gate" && (
+                <small>Main gate handover from outside partner</small>
+              )}
+              <div className="packet-codes">
+                {o.packets.map((p: Data) => (
+                  <span key={p.code}>
+                    {p.verified_at ? (
+                      <Check size={13} />
+                    ) : (
+                      <ScanLine size={13} />
+                    )}{" "}
+                    {p.code}
+                  </span>
+                ))}
+              </div>
+              <div className="actions">
                 {o.status === 2 && (
-                  <button
-                    className="btn primary small"
-                    onClick={() => prompt(o, true)}
-                  >
-                    <ScanLine size={15} />
-                    Verify packet
-                  </button>
+                  <>
+                    <button
+                      className="btn primary small"
+                      disabled={c.busy}
+                      onClick={() => {
+                        if (o.route === "gate") {
+                          GO(o);
+                          P("");
+                        } else {
+                          c.act(
+                            "delivery/pickup",
+                            { order: o.id },
+                            `Order ${o.id} marked picked up from ${o.vendor}.`,
+                          );
+                        }
+                      }}
+                    >
+                      <PackageCheck size={15} />
+                      Order picked up
+                    </button>
+                    <button
+                      className="btn outline small"
+                      onClick={() => prompt(o, true)}
+                    >
+                      <ScanLine size={15} />
+                      Verify packet QR
+                    </button>
+                  </>
+                )}
+                {o.status >= 3 && o.status < 6 && (
+                  <>
+                    <button
+                      type="button"
+                      className={
+                        "btn small " + (sharing === b.id ? "dark" : "outline")
+                      }
+                      onClick={() => toggleShare(b.id)}
+                    >
+                      <Navigation size={14} />
+                      {sharing === b.id ? "Stop live GPS" : "Share live GPS"}
+                    </button>
+                    {together ? (
+                      <button
+                        className="btn primary small"
+                        disabled={c.busy}
+                        onClick={() =>
+                          c.act(
+                            "delivery/route",
+                            { batch: b.id, from: o.status },
+                            o.status === 3
+                              ? "Marked on the way."
+                              : o.status === 4
+                                ? "Marked arrived at collection point."
+                                : "Students notified for collection.",
+                          )
+                        }
+                      >
+                        <Flag size={15} />
+                        {o.status === 3
+                          ? `Depart to ${o.building} (${o.slot})`
+                          : o.status === 4
+                            ? `Mark arrived at ${o.building}`
+                            : `Notify ${o.building} students`}
+                      </button>
+                    ) : (
+                      <small>
+                        <Clock3 size={14} /> Waiting for other orders in{" "}
+                        {o.building} batch before departing.
+                      </small>
+                    )}
+                  </>
                 )}
                 {o.status === 6 && (
                   <button
@@ -266,94 +313,104 @@ export function Delivery() {
                     onClick={() => prompt(o, false)}
                   >
                     <ScanLine size={15} />
-                    Verify student code
+                    Verify student code & deliver
                   </button>
                 )}
-              </article>
-            ))}
-          {pending.length > 0 && (
-            <div className="sticky-action">
-              {together && [3, 4, 5].includes(state) ? (
-                <button
-                  disabled={c.busy}
-                  className="btn primary full"
-                  onClick={() =>
-                    c.act(
-                      "delivery/route",
-                      { batch: b.id, from: state },
-                      "Route updated.",
-                    )
-                  }
-                >
-                  {state === 3
-                    ? "Depart for " + b.building
-                    : state === 4
-                      ? "Mark batch arrived"
-                      : "Notify students · Ready to collect"}
-                </button>
-              ) : (
-                state < 4 && (
-                  <div className="notice">
-                    Departure opens after every required packet is verified.
-                  </div>
+              </div>
+            </article>
+          );
+        })}
+      </div>
+
+      {gateOrder && (
+        <Modal
+          title="Confirm pickup from outside partner"
+          close={() => GO(null)}
+        >
+          <p>
+            {gateOrder.id} · {gateOrder.vendor}
+          </p>
+          <label>
+            Outside partner reference
+            <input
+              value={partner}
+              onChange={(e) => P(e.target.value)}
+              placeholder="Partner name or gate reference"
+            />
+          </label>
+          <button
+            className="btn primary full"
+            disabled={c.busy || partner.trim().length < 2}
+            onClick={async () => {
+              if (
+                await c.act(
+                  "delivery/pickup",
+                  { order: gateOrder.id, fromPartner: partner },
+                  `Order ${gateOrder.id} marked picked up.`,
                 )
-              )}
-            </div>
-          )}
+              )
+                GO(null);
+            }}
+          >
+            Confirm order picked up
+          </button>
         </Modal>
       )}
+
       {verify && (
         <Modal
           title={
-            verify.packet ? "Verify a vendor packet" : "Verify student handover"
+            verify.packet
+              ? "Verify packet label"
+              : "Verify student collection code"
           }
           close={() => V(null)}
         >
-          <p>
-            {verify.o.id} · {verify.o.building}
-          </p>
-          <form
-            onSubmit={async (e) => {
-              e.preventDefault();
+          <p>{verify.o.id}</p>
+          <label>
+            {verify.packet ? "Packet code" : "Student collection code"}
+            <input
+              value={code}
+              onChange={(e) => K(e.target.value)}
+              placeholder={
+                verify.packet
+                  ? "Scan or enter packet code"
+                  : "Enter student code or QR value"
+              }
+            />
+          </label>
+          {verify.packet && verify.o.route === "gate" && (
+            <label>
+              Outside partner reference
+              <input
+                value={partner}
+                onChange={(e) => P(e.target.value)}
+                placeholder="Partner name or gate reference"
+              />
+            </label>
+          )}
+          <button
+            className="btn primary full"
+            disabled={c.busy || !code.trim()}
+            onClick={async () => {
               if (
                 await c.act(
-                  "delivery/" + (verify.packet ? "packet" : "handoff"),
-                  { order: verify.o.id, code, fromPartner: partner },
+                  verify.packet ? "delivery/packet" : "delivery/handoff",
+                  {
+                    order: verify.o.id,
+                    code,
+                    fromPartner: partner,
+                  },
                   verify.packet
                     ? "Packet verified."
-                    : "Meal collected by student.",
+                    : "Handover verified and completed.",
                 )
               )
                 V(null);
             }}
           >
-            <label>
-              {verify.packet
-                ? "Packet label code"
-                : "Student QR value or collection code"}
-              <input
-                autoFocus
-                value={code}
-                onChange={(e) => K(e.target.value)}
-                required
-                placeholder="Scan with a reader or type the code"
-              />
-            </label>
-            {verify.packet && verify.o.route === "gate" && (
-              <label>
-                Outside partner reference
-                <input
-                  required
-                  value={partner}
-                  onChange={(e) => P(e.target.value)}
-                  placeholder="Partner reference at the main gate"
-                />
-              </label>
-            )}
-            <button className="btn primary full" disabled={c.busy}>
-              Verify & confirm {verify.packet ? "pickup" : "collection"}
-            </button>
-          </form>
+            Confirm verification
+          </button>
         </Modal>
       )}
     </div>

@@ -25,8 +25,10 @@ import {
   cancel,
   rechargePass,
   kitchenStep,
+  kitchenStepBatch,
   kitchenReject,
   verifyPacket,
+  pickupOrder,
   routeStep,
   handoff,
   defer,
@@ -71,8 +73,13 @@ export async function api(req: Request, env: Env) {
   const u = await identity(db, req);
   if (path === "session" && !post) return { user: u };
   if (path === "catalog" && !post) return catalog(db);
-  if (path === "stream" && !post) return subscribe();
   check(u, "Sign in to continue.", 401);
+  if (path === "stream" && !post)
+    return subscribe({
+      userId: u.id,
+      role: u.role,
+      vendorId: u.vendor_id || null,
+    });
   const [role, action] = path.split("/");
   check(role === u.role, "This account cannot access this portal.", 403);
   if (!post && action === "overview") {
@@ -88,11 +95,10 @@ export async function api(req: Request, env: Env) {
     return result;
   };
   if (role === "student") {
-    if (action === "checkout") return notify(await checkout(db, u, p));
-    if (action === "cancel") {
-      await cancel(db, u, str(p.order));
-      return notify();
-    } else if (action === "pass") return notify(await rechargePass(db, u, p));
+    if (action === "checkout") return await checkout(db, u, p);
+    if (action === "cancel")
+      return await cancel(db, u, str(p.order), str(p.reason, 200));
+    else if (action === "pass") return notify(await rechargePass(db, u, p));
     else if (action === "assistant") return recommend(env, u, p);
     else if (action === "discover") {
       const { menu } = await catalog(db);
@@ -146,12 +152,18 @@ export async function api(req: Request, env: Env) {
       return notify();
     } else throw new Problem(404, "Unknown student action.");
   } else if (role === "canteen") {
-    if (action === "step") await kitchenStep(db, u, p);
-    else if (action === "reject") await kitchenReject(db, u, p);
-    else if (action === "menu") await manageMenu(db, u, p);
-    else if (action === "packet") await verifyPacket(db, u, p);
-    else throw new Problem(404, "Unknown kitchen action.");
-    return notify();
+    if (action === "step") {
+      await kitchenStep(db, u, p);
+      return { ok: true };
+    } else if (action === "batch") return await kitchenStepBatch(db, u, p);
+    else if (action === "reject") return await kitchenReject(db, u, p);
+    else if (action === "menu") {
+      await manageMenu(db, u, p);
+      return notify();
+    } else if (action === "packet") {
+      await verifyPacket(db, u, p);
+      return { ok: true };
+    } else throw new Problem(404, "Unknown kitchen action.");
   } else if (role === "delivery") {
     if (action === "location") {
       const batch = str(p.batch, 120);
@@ -173,27 +185,39 @@ export async function api(req: Request, env: Env) {
         u.id,
       );
       check(row, "Route batch unavailable.", 404);
-      setLiveLocation({
+      const batchStudents = await all(
+        db,
+        "SELECT DISTINCT student_id FROM orders WHERE batch_id=? AND status BETWEEN 0 AND 6",
         batch,
-        lat: p.lat,
-        lng: p.lng,
-        accuracy:
-          typeof p.accuracy === "number" && Number.isFinite(p.accuracy)
-            ? Math.round(p.accuracy)
-            : undefined,
-        updatedAt: now(),
-        partner: u.name,
-      });
+      );
+      setLiveLocation(
+        {
+          batch,
+          lat: p.lat,
+          lng: p.lng,
+          accuracy:
+            typeof p.accuracy === "number" && Number.isFinite(p.accuracy)
+              ? Math.round(p.accuracy)
+              : undefined,
+          updatedAt: now(),
+          partner: u.name,
+        },
+        {
+          partnerId: u.id,
+          studentIds: batchStudents.map((s) => String(s.student_id)),
+        },
+      );
       return { ok: true };
     }
     if (action === "packet") await verifyPacket(db, u, p);
+    else if (action === "pickup") return await pickupOrder(db, u, p);
     else if (action === "route") await routeStep(db, u, p);
     else if (action === "handoff") await handoff(db, u, p);
     else throw new Problem(404, "Unknown delivery action.");
-    return notify();
+    return { ok: true };
   } else if (role === "admin" && action === "exception") {
     await defer(db, u, p);
-    return notify();
+    return { ok: true };
   } else throw new Problem(404, "Unknown action.");
   return { ok: true };
 }

@@ -12,8 +12,10 @@ import {
   nextDate,
   clock,
   dayOffset,
+  Problem,
   type Row,
 } from "./db";
+import { emitOrderEvent } from "./realtime";
 export async function checkout(db: D1Database, u: Row, p: Row) {
   check(
     p.confirmed === true,
@@ -69,10 +71,9 @@ export async function checkout(db: D1Database, u: Row, p: Row) {
   );
   check(point, "Choose a collection point in your building.");
   const date = str(p.date);
-  const earliest = nextDate(slot.cutoff);
   check(
-    date >= earliest && [clock().day, dayOffset(clock().day, 1)].includes(date),
-    "The ordering deadline has passed. Choose the next service date.",
+    date === clock().day,
+    "Choose today's service date.",
   );
   for (const line of p.items) {
     const id = str(line.id),
@@ -125,7 +126,10 @@ export async function checkout(db: D1Database, u: Row, p: Row) {
     date,
   );
   const batch = open?.id || (waves?.n ? base + "-R" + (waves.n + 1) : base);
-  if (prior) stmts.push(...refund(db, u, prior, t));
+  if (prior)
+    stmts.push(
+      ...refund(db, u, prior, t, "student", "Replaced by updated order"),
+    );
   stmts.push(
     q(
       db,
@@ -172,7 +176,7 @@ export async function checkout(db: D1Database, u: Row, p: Row) {
   stmts.push(
     q(
       db,
-      "INSERT INTO orders(id,student_id,vendor_id,batch_id,status,total,secret,request_key,note,created_at,updated_at,payment_method) VALUES(?,?,?,?,0,?,?,?,?,?,?,?)",
+      "INSERT INTO orders(id,student_id,vendor_id,batch_id,status,total,secret,request_key,note,created_at,updated_at,payment_method,payment_status) VALUES(?,?,?,?,0,?,?,?,?,?,?,?,?)",
       id,
       u.id,
       v,
@@ -184,6 +188,7 @@ export async function checkout(db: D1Database, u: Row, p: Row) {
       t,
       t,
       paymentMethod,
+      "paid",
     ),
   );
   for (const d of items) {
@@ -254,24 +259,113 @@ export async function checkout(db: D1Database, u: Row, p: Row) {
     if (done) return done;
     throw e;
   }
-  return { id };
+  emitOrderEvent(
+    "payment_confirmed",
+    {
+      orderId: id,
+      batchId: batch,
+      status: 0,
+      paymentStatus: "paid",
+      eventTime: t,
+    },
+    { studentId: u.id, vendorId: v, partnerId: "delivery" },
+  );
+  return { id, status: 0, payment_status: "paid" };
 }
-export async function cancel(db: D1Database, u: Row, id: string) {
+export async function cancel(
+  db: D1Database,
+  u: Row,
+  id: string,
+  reasonInput = "",
+) {
   const o = await one(
     db,
-    "SELECT * FROM orders WHERE id=? AND student_id=?",
+    "SELECT o.*,b.partner_id FROM orders o JOIN batches b ON b.id=o.batch_id WHERE o.id=? AND o.student_id=?",
     id,
     u.id,
   );
-  check(
-    o && o.status === 0,
-    "Only your confirmed, unprepared orders can be cancelled.",
-    409,
+  check(o, "Order unavailable.", 404);
+  if (o.status === -1) {
+    return {
+      id: o.id,
+      status: -1,
+      payment_status: o.payment_status,
+      alreadyCancelled: true,
+    };
+  }
+  const t = now();
+  if (o.status !== 0) {
+    const msg =
+      o.status >= 3
+        ? "Cannot cancel after delivery partner pickup."
+        : "Only your confirmed, unprepared orders can be cancelled.";
+    await q(
+      db,
+      "INSERT INTO notifications VALUES(?,?,?,?,?)",
+      uid("N"),
+      u.id,
+      o.id,
+      "Cancellation refused: " + msg,
+      t,
+    ).run();
+    emitOrderEvent(
+      "cancellation_refused",
+      {
+        orderId: o.id,
+        status: o.status,
+        paymentStatus: o.payment_status,
+        eventTime: t,
+      },
+      { studentId: u.id },
+    );
+    throw new Problem(409, msg);
+  }
+  const reason = str(reasonInput, 200) || "Cancelled by student";
+  const refundStatus =
+    o.payment_method === "online" ? "refund_pending" : "refunded";
+  const note =
+    o.payment_method === "online"
+      ? "Order cancelled. Demo online refund is pending (no live payment provider)."
+      : "Order cancelled and refunded to your Campus Pass.";
+  await atomic(db, [
+    ...refund(db, u, o, t, "student", reason),
+    q(
+      db,
+      "INSERT INTO notifications VALUES(?,?,?,?,?)",
+      uid("N"),
+      u.id,
+      o.id,
+      note,
+      t,
+    ),
+  ]);
+  emitOrderEvent(
+    "order_cancelled",
+    {
+      orderId: o.id,
+      batchId: o.batch_id,
+      status: -1,
+      paymentStatus: refundStatus,
+      eventTime: t,
+    },
+    { studentId: u.id, vendorId: o.vendor_id, partnerId: o.partner_id },
   );
-  await atomic(db, refund(db, u, o, now()));
+  return {
+    id: o.id,
+    status: -1,
+    payment_status: refundStatus,
+    alreadyCancelled: false,
+  };
 }
 export async function rechargePass(db: D1Database, u: Row, p: Row) {
   const mode = p.mode === "first" ? "first" : "topup";
+  const channelMap: Record<string, string> = {
+    upi: "UPI",
+    card: "Card",
+    netbanking: "Net Banking",
+  };
+  const channelKey = str(p.channel || "upi").toLowerCase();
+  const channel = channelMap[channelKey] || "UPI";
   const claimId = "firstpass-" + u.id;
   const claimed = await one(db, "SELECT id FROM ledger WHERE id=?", claimId);
   const t = now();
@@ -281,44 +375,92 @@ export async function rechargePass(db: D1Database, u: Row, p: Row) {
       "First Student Pass offer has already been claimed.",
       409,
     );
+    const reason = `Campus Food Pass activated via ${channel} (₹1,000 paid + ₹200 free)`;
     await atomic(db, [
       guard(db, "NOT EXISTS(SELECT 1 FROM ledger WHERE id=?)", claimId),
-      q(db, "UPDATE passes SET balance=balance+1000 WHERE user_id=?", u.id),
+      q(db, "UPDATE passes SET balance=balance+1200 WHERE user_id=?", u.id),
       q(
         db,
-        "INSERT INTO ledger SELECT ?,?,NULL,1000,balance,'Student Pass first claim (₹900 paid + ₹100 free)',? FROM passes WHERE user_id=?",
+        "INSERT INTO ledger SELECT ?,?,NULL,1200,balance,?,? FROM passes WHERE user_id=?",
         claimId,
         u.id,
+        reason,
         t,
         u.id,
       ),
     ]);
-    return { paid: 900, credited: 1000, bonus: 100 };
+    const row = await one(db, "SELECT balance FROM passes WHERE user_id=?", u.id);
+    return {
+      id: claimId,
+      paid: 1000,
+      credited: 1200,
+      bonus: 200,
+      channel,
+      balance: Number(row?.balance || 1200),
+    };
   }
   check(
     claimed,
-    "Claim your First Student Pass (₹900 for ₹1,000) before recharging.",
+    "Buy your First Student Pass (₹1,000 for ₹1,200) before recharging.",
   );
   const amount = integer(Number(p.amount), 50, 5000);
+  const bonus = amount >= 1000 ? 100 : amount >= 500 ? 25 : 0;
+  const credited = amount + bonus;
+  const txnId = uid("T");
+  const reason = bonus
+    ? `Campus Food Pass recharge via ${channel} (₹${amount} paid + ₹${bonus} bonus)`
+    : `Campus Food Pass recharge via ${channel}`;
   await atomic(db, [
-    q(db, "UPDATE passes SET balance=balance+? WHERE user_id=?", amount, u.id),
     q(
       db,
-      "INSERT INTO ledger SELECT ?,?,NULL,?,balance,'Student Pass recharge',? FROM passes WHERE user_id=?",
-      uid("T"),
+      "UPDATE passes SET balance=balance+? WHERE user_id=?",
+      credited,
       u.id,
-      amount,
+    ),
+    q(
+      db,
+      "INSERT INTO ledger SELECT ?,?,NULL,?,balance,?,? FROM passes WHERE user_id=?",
+      txnId,
+      u.id,
+      credited,
+      reason,
       t,
       u.id,
     ),
   ]);
-  return { paid: amount, credited: amount, bonus: 0 };
+  const row = await one(db, "SELECT balance FROM passes WHERE user_id=?", u.id);
+  return {
+    id: txnId,
+    paid: amount,
+    credited,
+    bonus,
+    channel,
+    balance: Number(row?.balance || 0),
+  };
 }
-function refund(db: D1Database, u: Row, o: Row, t: string) {
+function refund(
+  db: D1Database,
+  u: Row,
+  o: Row,
+  t: string,
+  actor = "system",
+  reason = "Cancelled",
+) {
   const id = o.id;
+  const refundStatus =
+    o.payment_method === "online" ? "refund_pending" : "refunded";
   const stmts = [
     guard(db, "EXISTS(SELECT 1 FROM orders WHERE id=? AND status=0)", id),
-    q(db, "UPDATE orders SET status=-1,updated_at=? WHERE id=?", t, id),
+    q(
+      db,
+      "UPDATE orders SET status=-1,updated_at=?,payment_status=?,cancelled_by=?,cancel_reason=?,refund_at=? WHERE id=?",
+      t,
+      refundStatus,
+      actor,
+      reason,
+      t,
+      id,
+    ),
     q(
       db,
       "UPDATE menu SET stock=stock+(SELECT sum(qty) FROM lines WHERE order_id=? AND menu_id=menu.id) WHERE id IN(SELECT menu_id FROM lines WHERE order_id=?)",
@@ -362,7 +504,7 @@ function transition(
 export async function kitchenStep(db: D1Database, u: Row, p: Row) {
   const o = await one(
     db,
-    "SELECT status FROM orders WHERE id=? AND vendor_id=?",
+    "SELECT o.id,o.status,o.student_id,o.vendor_id,o.batch_id,o.payment_status,b.partner_id FROM orders o JOIN batches b ON b.id=o.batch_id WHERE o.id=? AND o.vendor_id=?",
     str(p.order),
     u.vendor_id,
   );
@@ -371,42 +513,137 @@ export async function kitchenStep(db: D1Database, u: Row, p: Row) {
     "This packet is no longer at that kitchen step.",
     409,
   );
-  await atomic(
-    db,
-    transition(db, p.order, o.status, o.status + 1, u.id, now()),
+  const t = now();
+  const next = o.status + 1;
+  await atomic(db, transition(db, p.order, o.status, next, u.id, t));
+  emitOrderEvent(
+    next === 2 ? "order_ready" : "kitchen_preparing",
+    {
+      orderId: o.id,
+      batchId: o.batch_id,
+      status: next,
+      paymentStatus: o.payment_status,
+      eventTime: t,
+    },
+    { studentId: o.student_id, vendorId: o.vendor_id, partnerId: o.partner_id },
   );
+}
+export async function kitchenStepBatch(db: D1Database, u: Row, p: Row) {
+  const target = p.target === 1 ? 1 : 2;
+  check(
+    Array.isArray(p.orders) && p.orders.length > 0 && p.orders.length <= 100,
+    "Select one or more orders to update.",
+  );
+  const ids = [...new Set(p.orders.map((x: unknown) => str(x)).filter(Boolean))];
+  check(ids.length > 0, "Select one or more orders to update.");
+  const placeholders = ids.map(() => "?").join(",");
+  const rows = await all(
+    db,
+    `SELECT o.id,o.status,o.student_id,o.vendor_id,o.batch_id,o.payment_status,b.partner_id FROM orders o JOIN batches b ON b.id=o.batch_id WHERE o.vendor_id=? AND o.status BETWEEN 0 AND ? AND o.id IN (${placeholders})`,
+    u.vendor_id,
+    target - 1,
+    ...ids,
+  );
+  check(rows.length > 0, "No matching orders need that update.", 409);
+  const t = now();
+  const stmts = [];
+  for (const o of rows) {
+    stmts.push(
+      guard(
+        db,
+        "EXISTS(SELECT 1 FROM orders WHERE id=? AND vendor_id=? AND status=?)",
+        o.id,
+        u.vendor_id,
+        o.status,
+      ),
+      q(db, "UPDATE orders SET status=?,updated_at=? WHERE id=?", target, t, o.id),
+    );
+    for (let st = o.status + 1; st <= target; st++) {
+      stmts.push(
+        q(db, "INSERT INTO events VALUES(?,?,?,?,?)", uid("E"), o.id, st, t, u.id),
+      );
+    }
+  }
+  await atomic(db, stmts);
+  for (const o of rows) {
+    emitOrderEvent(
+      target === 2 ? "order_ready" : "kitchen_preparing",
+      {
+        orderId: o.id,
+        batchId: o.batch_id,
+        status: target,
+        paymentStatus: o.payment_status,
+        eventTime: t,
+      },
+      { studentId: o.student_id, vendorId: o.vendor_id, partnerId: o.partner_id },
+    );
+  }
+  return { updated: rows.length, target };
 }
 export async function kitchenReject(db: D1Database, u: Row, p: Row) {
   const o = await one(
     db,
-    "SELECT * FROM orders WHERE id=? AND vendor_id=?",
+    "SELECT o.*,b.partner_id FROM orders o JOIN batches b ON b.id=o.batch_id WHERE o.id=? AND o.vendor_id=?",
     str(p.order),
     u.vendor_id,
   );
+  check(o, "Order unavailable.", 404);
+  if (o.status === -1) {
+    return {
+      id: o.id,
+      status: -1,
+      payment_status: o.payment_status,
+      alreadyCancelled: true,
+    };
+  }
   check(
-    o && o.status === 0,
+    o.status === 0,
     "Only newly confirmed orders can be rejected by the kitchen.",
     409,
   );
   const t = now();
+  const reason = str(p.reason, 200) || "Rejected by kitchen";
+  const refundStatus =
+    o.payment_method === "online" ? "refund_pending" : "refunded";
+  const note =
+    o.payment_method === "online"
+      ? "Order rejected by kitchen. Demo online refund is pending."
+      : "Order rejected by kitchen; full refund issued to Campus Pass.";
   await atomic(db, [
-    ...refund(db, { id: o.student_id }, o, t),
+    ...refund(db, { id: o.student_id }, o, t, "canteen", reason),
     q(
       db,
       "INSERT INTO notifications VALUES(?,?,?,?,?)",
       uid("N"),
       o.student_id,
       o.id,
-      "Order rejected by kitchen; full refund issued.",
+      note,
       t,
     ),
   ]);
+  emitOrderEvent(
+    "order_cancelled",
+    {
+      orderId: o.id,
+      batchId: o.batch_id,
+      status: -1,
+      paymentStatus: refundStatus,
+      eventTime: t,
+    },
+    { studentId: o.student_id, vendorId: o.vendor_id, partnerId: o.partner_id },
+  );
+  return {
+    id: o.id,
+    status: -1,
+    payment_status: refundStatus,
+    alreadyCancelled: false,
+  };
 }
 export async function verifyPacket(db: D1Database, u: Row, p: Row) {
   const code = str(p.code, 100).toUpperCase(),
     row = await one(
       db,
-      "SELECT pk.*,o.id AS oid,o.vendor_id,o.status,b.partner_id,v.route FROM packets pk JOIN lines l ON pk.line_id=l.id JOIN orders o ON o.id=l.order_id JOIN vendors v ON v.id=o.vendor_id JOIN batches b ON b.id=o.batch_id WHERE pk.code=?",
+      "SELECT pk.*,o.id AS oid,o.student_id,o.vendor_id,o.batch_id,o.status,o.payment_status,b.partner_id,v.route FROM packets pk JOIN lines l ON pk.line_id=l.id JOIN orders o ON o.id=l.order_id JOIN vendors v ON v.id=o.vendor_id JOIN batches b ON b.id=o.batch_id WHERE pk.code=?",
       code,
     );
   check(
@@ -419,7 +656,17 @@ export async function verifyPacket(db: D1Database, u: Row, p: Row) {
     403,
   );
   check(
-    row.status === 2 && !row.verified_at,
+    row.status !== -1,
+    "This order was cancelled and cannot be picked up.",
+    409,
+  );
+  check(
+    !row.verified_at,
+    "This packet has already been picked up.",
+    409,
+  );
+  check(
+    row.status === 2,
     "Packet must be ready and awaiting verification.",
     409,
   );
@@ -482,6 +729,98 @@ export async function verifyPacket(db: D1Database, u: Row, p: Row) {
     ),
   );
   await atomic(db, s);
+  const updated = await one(db, "SELECT status FROM orders WHERE id=?", row.oid);
+  emitOrderEvent(
+    updated?.status === 3 ? "agent_pickup" : "packet_verified",
+    {
+      orderId: row.oid,
+      batchId: row.batch_id,
+      status: Number(updated?.status ?? row.status),
+      paymentStatus: row.payment_status,
+      eventTime: t,
+    },
+    {
+      studentId: row.student_id,
+      vendorId: row.vendor_id,
+      partnerId: row.partner_id,
+    },
+  );
+}
+export async function pickupOrder(db: D1Database, u: Row, p: Row) {
+  const o = await one(
+    db,
+    "SELECT o.*,b.partner_id,v.route FROM orders o JOIN batches b ON b.id=o.batch_id JOIN vendors v ON v.id=o.vendor_id WHERE o.id=? AND b.partner_id=?",
+    str(p.order),
+    u.id,
+  );
+  check(o, "Assigned order not found.", 404);
+  check(
+    o.status !== -1,
+    "This order was cancelled and cannot be picked up.",
+    409,
+  );
+  check(
+    o.status < 3,
+    "This order has already been picked up.",
+    409,
+  );
+  check(
+    o.status === 2,
+    "Order must be marked ready by the canteen before pickup.",
+    409,
+  );
+  const t = now();
+  const s = [
+    guard(
+      db,
+      "EXISTS(SELECT 1 FROM orders WHERE id=? AND status=2)",
+      o.id,
+    ),
+  ];
+  if (o.route === "gate") {
+    check(
+      str(p.fromPartner).length > 1,
+      "Enter the outside partner reference for the campus gate handover.",
+    );
+    s.push(
+      q(
+        db,
+        "INSERT OR IGNORE INTO handovers VALUES(?,?,?,?,?)",
+        o.id,
+        str(p.fromPartner),
+        u.id,
+        "Approved main gate handover",
+        t,
+      ),
+    );
+  }
+  s.push(
+    q(
+      db,
+      "UPDATE packets SET verified_at=COALESCE(verified_at,?),verified_by=COALESCE(verified_by,?) WHERE line_id IN (SELECT id FROM lines WHERE order_id=?)",
+      t,
+      u.id,
+      o.id,
+    ),
+    ...transition(db, o.id, 2, 3, u.id, t),
+  );
+  await atomic(db, s);
+  emitOrderEvent(
+    "agent_pickup",
+    {
+      orderId: o.id,
+      batchId: o.batch_id,
+      status: 3,
+      paymentStatus: o.payment_status,
+      eventTime: t,
+    },
+    {
+      studentId: o.student_id,
+      vendorId: o.vendor_id,
+      partnerId: o.partner_id,
+    },
+  );
+  return { id: o.id, status: 3 };
 }
 export async function routeStep(db: D1Database, u: Row, p: Row) {
   const b = await one(
@@ -495,7 +834,7 @@ export async function routeStep(db: D1Database, u: Row, p: Row) {
     t = now();
   const active = await all(
     db,
-    "SELECT id,status,student_id FROM orders WHERE batch_id=? AND status BETWEEN 0 AND 6",
+    "SELECT id,status,student_id,vendor_id,payment_status FROM orders WHERE batch_id=? AND status BETWEEN 0 AND 6",
     b.id,
   );
   check(
@@ -529,6 +868,23 @@ export async function routeStep(db: D1Database, u: Row, p: Row) {
       );
   }
   await atomic(db, s);
+  for (const o of active) {
+    emitOrderEvent(
+      from === 5 ? "order_ready_to_collect" : "route_progress",
+      {
+        orderId: o.id,
+        batchId: b.id,
+        status: from + 1,
+        paymentStatus: o.payment_status,
+        eventTime: t,
+      },
+      {
+        studentId: o.student_id,
+        vendorId: o.vendor_id,
+        partnerId: b.partner_id,
+      },
+    );
+  }
 }
 export async function handoff(db: D1Database, u: Row, p: Row) {
   const o = await one(
@@ -579,6 +935,17 @@ export async function handoff(db: D1Database, u: Row, p: Row) {
     );
   }
   await atomic(db, actions);
+  emitOrderEvent(
+    "order_delivered",
+    {
+      orderId: o.id,
+      batchId: o.batch_id,
+      status: 7,
+      paymentStatus: o.payment_status,
+      eventTime: t,
+    },
+    { studentId: o.student_id, vendorId: o.vendor_id, partnerId: u.id },
+  );
 }
 export async function defer(db: D1Database, u: Row, p: Row) {
   const reason = str(p.reason, 200);
@@ -610,4 +977,12 @@ export async function defer(db: D1Database, u: Row, p: Row) {
       b.id,
     ),
   ]);
+  emitOrderEvent(
+    "assignment_changed",
+    {
+      batchId: id,
+      eventTime: now(),
+    },
+    { partnerId: b.partner_id },
+  );
 }

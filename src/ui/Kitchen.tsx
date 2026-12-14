@@ -13,7 +13,7 @@ import {
 } from "lucide-react";
 import { useCampus } from "./context";
 import { Empty, Modal, Pill, QR, Stat, niceDate } from "./common";
-import { rupees, type Data } from "../shared";
+import { paymentStatusLabel, rupees, type Data } from "../shared";
 export function MenuEditor({ dish, close }: { dish: Data; close: () => void }) {
   const c = useCampus(),
     [v, V] = useState<Data>({
@@ -48,8 +48,14 @@ export function MenuEditor({ dish, close }: { dish: Data; close: () => void }) {
               value={v.category}
               onChange={(e) => set("category", e.target.value)}
             >
-              {["Breakfast", "Lunch", "Snacks", "Beverages", "Fast Food"].map(
-                (k) => (
+              {[
+                "Breakfast",
+                "Lunch",
+                "Snacks",
+                "Bakery",
+                "Beverages",
+                "Fast Food",
+              ].map((k) => (
                   <option key={k}>{k}</option>
                 ),
               )}
@@ -182,39 +188,61 @@ export function Kitchen() {
     [edit, M] = useState<Data | null>(null),
     [view, V] = useState("Dish"),
     [verify, Q] = useState(""),
-    [day, Y] = useState("active");
+    [day, Y] = useState(c.catalog.today || "active"),
+    [pastDay, PY] = useState("all");
   const all: Data[] = c.overview.orders || [];
   const mine = c.catalog.menu.filter(
       (m: Data) => m.vendor_id === c.user?.vendor_id,
     ),
     vendor = c.catalog.vendors.find((v: Data) => v.id === c.user?.vendor_id);
+  const todayStr = c.catalog.today;
+  const isPastDate = day !== "active" && day < todayStr;
   const today = all.filter(
       (o) =>
         new Date(new Date(o.created_at).getTime() + 19800000)
           .toISOString()
-          .slice(0, 10) === c.catalog.today,
+          .slice(0, 10) === todayStr,
     ),
     active = all.filter(
       (o) =>
-        o.status >= 0 &&
-        o.status < 7 &&
+        (isPastDate ? o.status === 7 || o.status === -1 : o.status >= 0 && o.status < 7) &&
         (slot === "all" || o.slot_id === slot) &&
         (building === "all" || o.building_id === building) &&
         (day === "active" || o.service_date === day),
+    ),
+    pickupReady = all.filter((o) => o.status === 2),
+    pickedUp = all.filter((o) => o.status >= 3 && o.status < 7),
+    pastOrders = all.filter(
+      (o) =>
+        (o.status === 7 || o.status === -1 || o.service_date < todayStr) &&
+        (pastDay === "all" || o.service_date === pastDay),
     );
+  const activeUpcoming = all.filter((o) => o.status >= 0 && o.status < 7).length;
   const totals: Record<string, Data> = {};
   for (const o of active)
     for (const l of o.lines) {
       const d = (totals[l.menu_id] ??= {
         name: l.name,
         count: 0,
+        fresh: 0,
+        preparing: 0,
+        ready: 0,
         buildings: {},
         rows: [],
       });
       d.count += l.qty;
+      if (o.status === 0) d.fresh += l.qty;
+      else if (o.status === 1) d.preparing += l.qty;
+      else d.ready += l.qty;
       d.buildings[o.building] = (d.buildings[o.building] || 0) + l.qty;
       d.rows.push({ ...o, line: l });
     }
+  const sortedTotals = Object.entries(totals).sort(
+    ([, a], [, b]) =>
+      b.fresh - a.fresh || b.preparing - a.preparing || b.count - a.count,
+  );
+  const totalFresh = sortedTotals.reduce((n, [, d]) => n + d.fresh, 0);
+  const lowStock = mine.filter((m: Data) => m.enabled && m.stock < 5).length;
   const detail = selected ? totals[selected] : null;
   const confirmed = c.overview.dishes || [];
   const menuBlank = {
@@ -261,19 +289,34 @@ export function Kitchen() {
         />
       </div>
       <p className="substats">
-        {today.filter((o) => o.status === 7).length} completed today ·{" "}
+        {today.filter((o) => o.status >= 3 && o.status < 7).length} picked up by
+        delivery · {today.filter((o) => o.status === 7).length} completed today ·{" "}
         {today.filter((o) => o.status === -1).length} cancelled today ·{" "}
         {mine.filter((m: Data) => m.enabled && m.stock > 0).length} available
         menu items
       </p>
       <div className="tabs">
-        {["Preparation", "Menu management", "Canteen assistant"].map((k) => (
+        {[
+          "Preparation",
+          "Pickup & handoff",
+          "Past orders",
+          "Menu management",
+          "Canteen assistant",
+        ].map((k) => (
           <button
             key={k}
             className={tab === k ? "active" : ""}
             onClick={() => T(k)}
           >
-            {k}
+            {k === "Menu management" && lowStock > 0
+              ? `Menu management (${lowStock} low)`
+              : k === "Preparation" && totalFresh > 0
+                ? `Preparation (${totalFresh} new)`
+                : k === "Pickup & handoff"
+                  ? `Pickup & handoff (${pickupReady.length} ready)`
+                  : k === "Past orders"
+                    ? `Past orders (${pastOrders.length})`
+                    : k}
           </button>
         ))}
       </div>
@@ -297,18 +340,26 @@ export function Kitchen() {
               Group by
               <select value={view} onChange={(e) => V(e.target.value)}>
                 <option>Dish</option>
+                <option>Slot</option>
                 <option>Building</option>
+                <option>Order</option>
               </select>
             </label>
             <label>
               Service date
               <select value={day} onChange={(e) => Y(e.target.value)}>
+                <option value={todayStr}>
+                  Today ({niceDate(todayStr)})
+                </option>
                 <option value="active">All active dates</option>
                 {[...new Set(all.map((o) => o.service_date))]
+                  .filter((v) => v !== todayStr)
                   .sort()
                   .reverse()
                   .map((v) => (
-                    <option key={v}>{v}</option>
+                    <option key={v} value={v}>
+                      {niceDate(v)} ({v})
+                    </option>
                   ))}
               </select>
             </label>
@@ -335,25 +386,121 @@ export function Kitchen() {
               </select>
             </label>
           </div>
+          {totalFresh > 0 && (
+            <div className="notice">
+              <ChefHat size={18} />
+              <span>
+                <strong>{totalFresh}</strong> new{" "}
+                {totalFresh === 1 ? "meal" : "meals"} waiting to be prepared.
+              </span>
+            </div>
+          )}
           {view === "Dish" ? (
             <div className="three-grid">
-              {Object.entries(totals).map(([id, d]) => (
-                <button key={id} className="prep-card" onClick={() => D(id)}>
-                  <div className="between">
-                    <ChefHat size={21} />
-                    <span>Prepare</span>
-                  </div>
-                  <strong>{d.count}</strong>
-                  <h3>{d.name}</h3>
-                  <small>
-                    {Object.entries(d.buildings)
-                      .map(([k, v]) => k + " · " + v)
-                      .join("  /  ")}
-                  </small>
-                </button>
-              ))}
+              {sortedTotals.map(([id, d]) => {
+                const toPrepare = d.fresh + d.preparing;
+                return (
+                  <button key={id} className="prep-card" onClick={() => D(id)}>
+                    <div className="between">
+                      <ChefHat size={21} />
+                      <span
+                        className={
+                          d.fresh > 0 ? "pill wait" : toPrepare > 0 ? "pill" : "pill ok"
+                        }
+                      >
+                        {d.fresh > 0
+                          ? `${d.fresh} new ${d.fresh === 1 ? "order" : "orders"}`
+                          : d.preparing > 0
+                            ? `${d.preparing} preparing`
+                            : "All ready ✓"}
+                      </span>
+                    </div>
+                    <strong>{toPrepare > 0 ? toPrepare : d.count}</strong>
+                    <h3>{d.name}</h3>
+                    <small>
+                      {[
+                        d.fresh > 0 ? `${d.fresh} new` : "",
+                        d.preparing > 0 ? `${d.preparing} preparing` : "",
+                        d.ready > 0 ? `${d.ready} ready` : "",
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}{" "}
+                      · Total {d.count}
+                    </small>
+                    <small>
+                      {Object.entries(d.buildings)
+                        .map(([k, v]) => k + " · " + v)
+                        .join("  /  ")}
+                    </small>
+                  </button>
+                );
+              })}
             </div>
-          ) : (
+          ) : view === "Slot" ? (
+            <div className="three-grid">
+              {c.catalog.slots
+                .filter((s: Data) => active.some((o) => o.slot_id === s.id))
+                .map((s: Data) => {
+                  const slotOrders = active.filter((o) => o.slot_id === s.id);
+                  const pendingIds = slotOrders
+                    .filter((o) => o.status < 2)
+                    .map((o) => o.id);
+                  const readyCount = slotOrders.filter(
+                    (o) => o.status === 2,
+                  ).length;
+                  const bhavans = slotOrders.reduce(
+                    (acc: Record<string, number>, o) => ({
+                      ...acc,
+                      [o.building]:
+                        (acc[o.building] || 0) +
+                        o.lines.reduce((n: number, l: Data) => n + l.qty, 0),
+                    }),
+                    {},
+                  );
+                  return (
+                    <article className="panel" key={s.id}>
+                      <div className="between">
+                        <Clock3 size={20} />
+                        <span
+                          className={
+                            pendingIds.length ? "pill wait" : "pill ok"
+                          }
+                        >
+                          {pendingIds.length
+                            ? `${pendingIds.length} to prepare`
+                            : "Slot ready ✓"}
+                        </span>
+                      </div>
+                      <h3>{s.label}</h3>
+                      <small>
+                        {slotOrders.length} orders · {readyCount} ready for
+                        pickup
+                      </small>
+                      <small>
+                        {Object.entries(bhavans)
+                          .map(([k, v]) => `${k} · ${v}`)
+                          .join(" / ")}
+                      </small>
+                      {pendingIds.length > 0 && (
+                        <button
+                          className="btn primary small"
+                          disabled={c.busy}
+                          onClick={() =>
+                            c.act(
+                              "canteen/batch",
+                              { orders: pendingIds, target: 2 },
+                              `Marked all ${pendingIds.length} orders in ${s.label} ready for pickup.`,
+                            )
+                          }
+                        >
+                          Mark slot ready ({pendingIds.length})
+                        </button>
+                      )}
+                    </article>
+                  );
+                })}
+            </div>
+          ) : view === "Building" ? (
             <div className="three-grid">
               {c.catalog.buildings
                 .filter((b: Data) => active.some((o) => o.building_id === b.id))
@@ -376,10 +523,256 @@ export function Kitchen() {
                   </article>
                 ))}
             </div>
+          ) : (
+            <div className="panel">
+              {[...active]
+                .sort((a, b) => a.status - b.status || b.created_at.localeCompare(a.created_at))
+                .map((o: Data) => (
+                  <div className="packet-row" key={o.id}>
+                    <div className="between">
+                      <b className="ref">{o.id}</b>
+                      <Pill n={o.status} />
+                    </div>
+                    <p>
+                      {o.lines.map((l: Data) => l.qty + " × " + l.name).join(", ")} ·{" "}
+                      {rupees(o.total)} (
+                      {o.payment_method === "online" ? "Online" : "Campus Pass"} ·{" "}
+                      {paymentStatusLabel(o.payment_status)})
+                    </p>
+                    <small>
+                      {o.building} · {o.point} · {niceDate(o.service_date)} ·{" "}
+                      {o.slot} · Placed{" "}
+                      {new Date(o.created_at).toLocaleTimeString("en-IN", {
+                        hour: "2-digit",
+                        minute: "2-digit",
+                        timeZone: "Asia/Kolkata",
+                      })}
+                    </small>
+                    {o.note && <p>Food request · {o.note}</p>}
+                    <div className="actions">
+                      {o.status < 2 && (
+                        <button
+                          className="btn primary small"
+                          disabled={c.busy}
+                          onClick={() =>
+                            c.act(
+                              "canteen/step",
+                              { order: o.id, from: o.status },
+                              "Order status updated.",
+                            )
+                          }
+                        >
+                          {o.status === 0
+                            ? "Start preparing"
+                            : "Mark ready for pickup"}
+                        </button>
+                      )}
+                      {o.status === 0 && (
+                        <button
+                          className="btn outline small danger"
+                          disabled={c.busy}
+                          onClick={() =>
+                            c.act(
+                              "canteen/reject",
+                              { order: o.id },
+                              "Order rejected and refunded.",
+                            )
+                          }
+                        >
+                          Reject & refund
+                        </button>
+                      )}
+                      <button
+                        className="btn outline small"
+                        onClick={() => {
+                          L(o);
+                          Q("");
+                        }}
+                      >
+                        Packet labels
+                      </button>
+                    </div>
+                  </div>
+                ))}
+            </div>
           )}
           {!active.length && (
-            <Empty>No active orders for this selection.</Empty>
+            <Empty>
+              No {isPastDate ? "past" : "active"} orders for{" "}
+              {day === "active" ? "this selection" : niceDate(day)}.
+              {day === todayStr && activeUpcoming > 0 && (
+                <>
+                  {" "}
+                  <button
+                    type="button"
+                    className="text-btn"
+                    onClick={() => Y("active")}
+                  >
+                    View all active dates ({activeUpcoming} upcoming)
+                  </button>
+                </>
+              )}
+            </Empty>
           )}
+        </>
+      )}
+      {tab === "Pickup & handoff" && (
+        <>
+          <div className="section-head">
+            <div>
+              <h2>Ready for delivery pickup ({pickupReady.length})</h2>
+              <p>
+                Orders packed at the canteen counter waiting for the delivery
+                partner to scan and collect.
+              </p>
+            </div>
+          </div>
+          <div className="panel">
+            {!pickupReady.length ? (
+              <Empty>No orders waiting for delivery pickup right now.</Empty>
+            ) : (
+              pickupReady.map((o: Data) => (
+                <div className="packet-row" key={o.id}>
+                  <div className="between">
+                    <b className="ref">{o.id}</b>
+                    <Pill n={o.status} />
+                  </div>
+                  <p>
+                    {o.lines.map((l: Data) => l.qty + " × " + l.name).join(", ")}{" "}
+                    · {o.building} ({o.point})
+                  </p>
+                  <small>
+                    {niceDate(o.service_date)} · {o.slot} · Packets:{" "}
+                    {o.packets.map((p: Data) => p.code).join(", ")}
+                  </small>
+                  <div className="actions">
+                    <button
+                      className="btn primary small"
+                      onClick={() => {
+                        L(o);
+                        Q("");
+                      }}
+                    >
+                      Packet labels & handoff
+                    </button>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+          <div className="section-head">
+            <div>
+              <h2>Picked up by delivery partner ({pickedUp.length})</h2>
+              <p>
+                Orders already scanned and collected from your canteen, currently
+                en route or awaiting student collection.
+              </p>
+            </div>
+          </div>
+          <div className="panel">
+            {!pickedUp.length ? (
+              <Empty>No orders have been picked up yet.</Empty>
+            ) : (
+              pickedUp.map((o: Data) => {
+                const firstScan = o.packets.find((p: Data) => p.verified_at);
+                return (
+                  <div className="packet-row" key={o.id}>
+                    <div className="between">
+                      <b className="ref">{o.id}</b>
+                      <Pill n={o.status} />
+                    </div>
+                    <p>
+                      {o.lines
+                        .map((l: Data) => l.qty + " × " + l.name)
+                        .join(", ")}{" "}
+                      · {o.building} ({o.point})
+                    </p>
+                    <small>
+                      {niceDate(o.service_date)} · {o.slot}
+                      {firstScan?.verified_at
+                        ? " · Picked up at " +
+                          new Date(firstScan.verified_at).toLocaleTimeString(
+                            "en-IN",
+                            {
+                              hour: "2-digit",
+                              minute: "2-digit",
+                              timeZone: "Asia/Kolkata",
+                            },
+                          )
+                        : ""}
+                    </small>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </>
+      )}
+      {tab === "Past orders" && (
+        <>
+          <div className="section-head">
+            <div>
+              <h2>Past orders</h2>
+              <p>
+                Completed and cancelled orders across previous and current
+                service dates.
+              </p>
+            </div>
+            <label>
+              Filter by date
+              <select value={pastDay} onChange={(e) => PY(e.target.value)}>
+                <option value="all">All dates</option>
+                {[
+                  ...new Set(
+                    all
+                      .filter(
+                        (o) =>
+                          o.status === 7 ||
+                          o.status === -1 ||
+                          o.service_date < todayStr,
+                      )
+                      .map((o) => o.service_date),
+                  ),
+                ]
+                  .sort()
+                  .reverse()
+                  .map((v) => (
+                    <option key={v} value={v}>
+                      {niceDate(v)} ({v})
+                    </option>
+                  ))}
+              </select>
+            </label>
+          </div>
+          <div className="panel">
+            {!pastOrders.length ? (
+              <Empty>No past orders for this date.</Empty>
+            ) : (
+              pastOrders.map((o: Data) => (
+                <div className="packet-row" key={o.id}>
+                  <div className="between">
+                    <b className="ref">{o.id}</b>
+                    <Pill n={o.status} />
+                  </div>
+                  <p>
+                    {o.lines.map((l: Data) => l.qty + " × " + l.name).join(", ")}{" "}
+                    · {rupees(o.total)} (
+                    {o.payment_method === "online" ? "Online" : "Campus Pass"} ·{" "}
+                    {paymentStatusLabel(o.payment_status)})
+                  </p>
+                  <small>
+                    {o.building} · {o.point} · {niceDate(o.service_date)} ·{" "}
+                    {o.slot} ·{" "}
+                    {new Date(o.created_at).toLocaleTimeString("en-IN", {
+                      hour: "2-digit",
+                      minute: "2-digit",
+                      timeZone: "Asia/Kolkata",
+                    })}
+                  </small>
+                </div>
+              ))
+            )}
+          </div>
         </>
       )}
       {tab === "Menu management" && (
@@ -396,15 +789,66 @@ export function Kitchen() {
               <div className="panel manage-row" key={m.id}>
                 <img src={m.image} alt="" />
                 <div>
-                  <h3>{m.name}</h3>
+                  <div className="between">
+                    <h3>{m.name}</h3>
+                    {(m.stock === 0 || !m.enabled) && (
+                      <span className="pill off">
+                        {!m.enabled ? "Paused" : "Sold out"}
+                      </span>
+                    )}
+                    {m.enabled && m.stock > 0 && m.stock < 5 && (
+                      <span className="pill wait">Low stock ({m.stock})</span>
+                    )}
+                  </div>
                   <small>
-                    {rupees(m.price)} · {m.prep} min · {m.stock} available ·{" "}
-                    {m.enabled ? "Enabled" : "Disabled"}
+                    {m.category} · {rupees(m.price)} · {m.prep} min · {m.stock}{" "}
+                    available
                   </small>
                 </div>
-                <button className="btn outline small" onClick={() => M(m)}>
-                  Edit
-                </button>
+                <div className="actions">
+                  <button
+                    className="btn outline small"
+                    disabled={c.busy}
+                    onClick={() =>
+                      c.act(
+                        "canteen/menu",
+                        { action: "quick", id: m.id, stock: m.stock + 10 },
+                        `Added +10 stock to ${m.name}.`,
+                      )
+                    }
+                  >
+                    +10
+                  </button>
+                  <button
+                    className="btn outline small"
+                    disabled={c.busy || m.stock === 0}
+                    onClick={() =>
+                      c.act(
+                        "canteen/menu",
+                        { action: "quick", id: m.id, stock: 0 },
+                        `${m.name} marked sold out.`,
+                      )
+                    }
+                  >
+                    Sold out
+                  </button>
+                  <button
+                    className="btn outline small"
+                    disabled={c.busy}
+                    onClick={() =>
+                      c.act(
+                        "canteen/menu",
+                        { action: "quick", id: m.id, enabled: !m.enabled },
+                        m.enabled ? `${m.name} paused.` : `${m.name} enabled.`,
+                      )
+                    }
+                  >
+                    {m.enabled ? "Pause" : "Enable"}
+                  </button>
+                  <button className="btn dark small" onClick={() => M(m)}>
+                    Edit
+                  </button>
+                </div>
               </div>
             ))}
           </div>
@@ -518,6 +962,52 @@ export function Kitchen() {
           title={"Prepare " + detail.count + " " + detail.name + " meals"}
           close={() => D(null)}
         >
+          {(() => {
+            const confirmedIds = detail.rows
+              .filter((o: Data) => o.status === 0)
+              .map((o: Data) => o.id);
+            const preparingIds = detail.rows
+              .filter((o: Data) => o.status === 1)
+              .map((o: Data) => o.id);
+            const pendingIds = detail.rows
+              .filter((o: Data) => o.status < 2)
+              .map((o: Data) => o.id);
+            if (!pendingIds.length) return null;
+            return (
+              <div className="actions">
+                {confirmedIds.length > 0 && (
+                  <button
+                    className="btn outline small"
+                    disabled={c.busy}
+                    onClick={() =>
+                      c.act(
+                        "canteen/batch",
+                        { orders: confirmedIds, target: 1 },
+                        `Started preparing ${confirmedIds.length} orders.`,
+                      )
+                    }
+                  >
+                    Start preparing all ({confirmedIds.length})
+                  </button>
+                )}
+                <button
+                  className="btn primary small"
+                  disabled={c.busy}
+                  onClick={() =>
+                    c.act(
+                      "canteen/batch",
+                      { orders: pendingIds, target: 2 },
+                      `Marked all ${pendingIds.length} orders ready for pickup.`,
+                    )
+                  }
+                >
+                  {preparingIds.length === pendingIds.length
+                    ? `Mark all ready for pickup (${pendingIds.length})`
+                    : `All prepared & ready for pickup (${pendingIds.length})`}
+                </button>
+              </div>
+            );
+          })()}
           {detail.rows.map((o: Data) => (
             <div className="packet-row" key={o.id}>
               <div className="between">
@@ -526,10 +1016,17 @@ export function Kitchen() {
               </div>
               <p>
                 {o.line.qty} × {o.line.name} · {o.line.prep} min · Ref{" "}
-                {o.reference}
+                {o.reference} ·{" "}
+                {o.payment_method === "online" ? "Online" : "Campus Pass"}
               </p>
               <small>
-                {o.building} · {o.point} · {niceDate(o.service_date)} · {o.slot}
+                {o.building} · {o.point} · {niceDate(o.service_date)} · {o.slot}{" "}
+                ·{" "}
+                {new Date(o.created_at).toLocaleTimeString("en-IN", {
+                  hour: "2-digit",
+                  minute: "2-digit",
+                  timeZone: "Asia/Kolkata",
+                })}
               </small>
               {o.note && <p>Food request · {o.note}</p>}
               <div className="actions">

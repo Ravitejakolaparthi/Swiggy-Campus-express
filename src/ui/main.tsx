@@ -27,7 +27,8 @@ function App() {
     [alert, E] = useState(""),
     [failure, F] = useState(""),
     [busy, B] = useState(false),
-    [kitchen, K] = useState("");
+    [kitchen, K] = useState(""),
+    [liveState, L] = useState<"live" | "reconnecting">("live");
   const toastTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
       undefined,
     ),
@@ -136,19 +137,6 @@ function App() {
   }, []);
   useEffect(() => {
     refresh().catch((e) => F(e.message));
-    let syncTimer: ReturnType<typeof setTimeout> | undefined;
-    const onLive = () => {
-      clearTimeout(syncTimer);
-      syncTimer = setTimeout(() => {
-        refresh().catch((e) => F(e.message));
-      }, 120);
-    };
-    let es: EventSource | null = null;
-    if (typeof EventSource !== "undefined") {
-      es = new EventSource("/api/stream");
-      es.addEventListener("sync", onLive);
-      es.addEventListener("location", onLive);
-    }
     const id = setInterval(() => {
       if (document.visibilityState === "visible")
         refresh().catch((e) => F(e.message));
@@ -160,13 +148,41 @@ function App() {
     window.addEventListener("hashchange", h);
     document.addEventListener("visibilitychange", vis);
     return () => {
-      clearTimeout(syncTimer);
       clearInterval(id);
-      es?.close();
       window.removeEventListener("hashchange", h);
       document.removeEventListener("visibilitychange", vis);
     };
   }, [refresh]);
+  useEffect(() => {
+    if (!user?.id || typeof EventSource === "undefined") return;
+    let syncTimer: ReturnType<typeof setTimeout> | undefined;
+    let lost = false;
+    const onLive = () => {
+      clearTimeout(syncTimer);
+      syncTimer = setTimeout(() => {
+        refresh().catch((e) => F(e.message));
+      }, 120);
+    };
+    const es = new EventSource("/api/stream");
+    es.onopen = () => {
+      L("live");
+      if (lost) {
+        lost = false;
+        refresh().catch((e) => F(e.message));
+      }
+    };
+    es.onerror = () => {
+      lost = true;
+      L("reconnecting");
+    };
+    es.addEventListener("sync", onLive);
+    es.addEventListener("location", onLive);
+    return () => {
+      clearTimeout(syncTimer);
+      es.close();
+      L("live");
+    };
+  }, [user?.id, refresh]);
   useEffect(() => {
     if (!cat) return;
     if (!user && (personal.includes(page) || staff.includes(page))) {
@@ -316,6 +332,12 @@ function App() {
               <p className="error">
                 Updates interrupted. Reconnecting to the campus service…
               </p>
+            )}
+            {!failure && user && liveState === "reconnecting" && (
+              <div className="notice" role="status">
+                Live updates disconnected — reconnecting and syncing latest
+                state…
+              </div>
             )}
             {page === "home" && (
               <>

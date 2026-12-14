@@ -16,7 +16,7 @@ export async function catalog(db: D1Database) {
     vendors,
     buildings,
     points,
-    slots: slots.map((s): Row => ({ ...s, date: nextDate(s.cutoff) })),
+    slots: slots.map((s): Row => ({ ...s, date: clock().day })),
     colleges,
     today: clock().day,
   };
@@ -35,7 +35,7 @@ export async function orderView(db: D1Database, role: string, u: Row) {
   const [orders, lines, packets, events] = await Promise.all([
     all(
       db,
-      "SELECT o.id,o.status,o.total,o.note,o.payment_method,o.created_at,o.updated_at,o.batch_id,o.vendor_id,o.student_id AS reference,b.service_date,b.slot_id,b.exception,b.departed,p.id point_id,g.id building_id,g.name building,p.name point,s.label slot,s.start_min,v.name vendor,v.route" +
+      "SELECT o.id,o.status,o.total,o.note,o.payment_method,o.payment_status,o.cancelled_by,o.cancel_reason,o.refund_at,o.created_at,o.updated_at,o.batch_id,o.vendor_id,o.student_id AS reference,b.service_date,b.slot_id,b.exception,b.departed,p.id point_id,g.id building_id,g.name building,p.name point,s.label slot,s.start_min,v.name vendor,v.route" +
         (isStudent ? ",o.secret" : "") +
         joins +
         "WHERE " +
