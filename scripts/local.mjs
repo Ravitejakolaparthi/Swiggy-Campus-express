@@ -132,6 +132,6 @@ server.listen(
   process.env.HOST || "127.0.0.1",
   () =>
     console.log(
-      `Swiggy Campus Express listening on ${server.address().address}:${server.address().port}`,
+      `Swiggy Campus Express listening on ${server.address().address}:${server.address().port} (${process.env.RENDER_GIT_COMMIT?.slice(0, 7) || "local"})`,
     ),
 );
