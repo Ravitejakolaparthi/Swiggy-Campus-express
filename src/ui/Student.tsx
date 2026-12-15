@@ -859,25 +859,9 @@ export function Orders() {
               Track & view code
             </button>
             {o.status === 0 && (
-              <>
-                <button
-                  className="btn outline small"
-                  onClick={() => {
-                    if (Object.keys(c.cart).length) {
-                      c.toast(
-                        "Finish your current bag before changing an order.",
-                      );
-                      return;
-                    }
-                    c.editOrder(o);
-                  }}
-                >
-                  Change order
-                </button>
-                <button className="btn outline small" onClick={() => C(o.id)}>
-                  Cancel order
-                </button>
-              </>
+              <button className="btn outline small" onClick={() => C(o.id)}>
+                Cancel order
+              </button>
             )}
             {(o.status === 7 || o.status === -1) && (
               <button

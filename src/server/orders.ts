@@ -39,23 +39,13 @@ export async function checkout(db: D1Database, u: Row, p: Row) {
     Array.isArray(p.items) && p.items.length > 0 && p.items.length <= 30,
     "Choose between one and thirty menu items.",
   );
-  const prior = p.replaceOrder
-    ? await one(
-        db,
-        "SELECT * FROM orders WHERE id=? AND student_id=?",
-        str(p.replaceOrder),
-        u.id,
-      )
-    : null;
-  if (p.replaceOrder)
-    check(
-      prior && prior.status === 0,
-      "Only a confirmed order can be changed.",
-      409,
-    );
-  const returned = prior
-    ? await all(db, "SELECT menu_id,qty FROM lines WHERE order_id=?", prior.id)
-    : [];
+  check(
+    !p.replaceOrder,
+    "Placed orders cannot be edited. Cancel the order instead.",
+    400,
+  );
+  const prior: Row | null = null;
+  const returned: Row[] = [];
   const seen = new Set<string>();
   const items: Row[] = [];
   let total = 0,

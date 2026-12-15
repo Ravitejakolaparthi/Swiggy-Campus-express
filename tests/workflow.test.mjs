@@ -416,7 +416,7 @@ test("Shared campus lunch workflow", async (t) => {
     },
   );
   await t.test(
-    "Editing a confirmed order refunds and rebooks atomically, including retries",
+    "Placed orders cannot be edited via replaceOrder",
     async () => {
       const before = (await view("student")).pass.balance;
       const x = await ok("student/checkout", "student", {
@@ -425,7 +425,7 @@ test("Shared campus lunch workflow", async (t) => {
         total: 75,
         requestKey: randomUUID(),
       });
-      const p = {
+      const editAttempt = await call("student/checkout", "student", {
         ...form,
         replaceOrder: x.id,
         items: [{ id: "meals", qty: 2 }],
@@ -433,25 +433,13 @@ test("Shared campus lunch workflow", async (t) => {
         building: "bill-gates",
         point: "bill-gates-p",
         requestKey: randomUUID(),
-      };
-      assert(
-        (await call("student/checkout", "student", { ...p, total: 999 }))
-          .status >= 400,
-      );
+      });
+      assert.equal(editAttempt.status, 400);
       assert.equal(
         (await view("student")).orders.find((o) => o.id === x.id).status,
         0,
       );
-      const y = await ok("student/checkout", "student", p);
-      assert.equal((await ok("student/checkout", "student", p)).id, y.id);
-      const s = await view("student");
-      assert.equal(s.pass.balance, before - 170);
-      assert.equal(s.orders.find((o) => o.id === x.id).status, -1);
-      assert.equal(
-        s.orders.find((o) => o.id === y.id).building,
-        "Bill Gates Bhavan",
-      );
-      await ok("student/cancel", "student", { order: y.id });
+      await ok("student/cancel", "student", { order: x.id });
       assert.equal((await view("student")).pass.balance, before);
     },
   );
