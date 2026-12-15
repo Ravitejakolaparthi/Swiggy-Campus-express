@@ -814,6 +814,19 @@ test("Shared campus lunch workflow", async (t) => {
         (await view("student")).orders.find((o) => o.id === p3.id).status,
         3,
       );
+
+      const passHelp = await ok("student/assistant", "student", {
+        message: "What is my Campus Pass balance and offer?",
+      });
+      assert(passHelp.message.includes("₹"));
+      const orderHelp = await ok("student/assistant", "student", {
+        message: "Where is my active order?",
+      });
+      assert(orderHelp.message.includes(p3.id));
+      const bakeryHelp = await ok("student/assistant", "student", {
+        message: "Show Bakery items",
+      });
+      assert(bakeryHelp.items.some((i) => i.vendor === "Bakery"));
     },
   );
 });

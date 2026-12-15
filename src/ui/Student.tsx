@@ -1123,9 +1123,10 @@ export function Assistant() {
               <div className="suggestions">
                 {[
                   "Suggest vegetarian food under ₹80",
-                  "Which canteen has fried rice?",
-                  "Lunch for two under ₹200 near Library",
-                  "Show meals with 10 minutes of prep",
+                  "Show cakes and puffs from Bakery",
+                  "What is my Campus Pass balance & offer?",
+                  "Where is my active order?",
+                  "Lunch for two under ₹250 near Cotton Bhavan",
                 ].map((q) => (
                   <button key={q} onClick={() => ask(q)}>
                     {q}
