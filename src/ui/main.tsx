@@ -9,7 +9,11 @@ import { Profile, Pass, Checkout, Orders, Assistant } from "./Student";
 import { Kitchen } from "./Kitchen";
 import { Delivery } from "./Delivery";
 import { Admin } from "./Admin";
-import { rupees, type Data } from "../shared";
+import {
+  msUntilNextCampusMidnight,
+  rupees,
+  type Data,
+} from "../shared";
 import "./styles.css";
 const route = () => location.hash.slice(1) || "home";
 const staff = ["canteen", "delivery", "admin"];
@@ -145,6 +149,15 @@ function App() {
       if (document.visibilityState === "visible")
         refresh().catch((e) => F(e.message));
     }, 15000);
+    let midnightTimer: ReturnType<typeof setTimeout> | undefined;
+    const scheduleMidnightRefresh = () => {
+      const delay = Math.min(msUntilNextCampusMidnight(), 2147483647);
+      midnightTimer = setTimeout(() => {
+        refresh().catch((e) => F(e.message));
+        scheduleMidnightRefresh();
+      }, delay);
+    };
+    scheduleMidnightRefresh();
     const h = () => P(route()),
       vis = () => {
         if (!document.hidden) refresh().catch((e) => F(e.message));
@@ -154,6 +167,7 @@ function App() {
     return () => {
       clearTimeout(wakeTimer);
       clearInterval(id);
+      clearTimeout(midnightTimer);
       window.removeEventListener("hashchange", h);
       document.removeEventListener("visibilitychange", vis);
     };

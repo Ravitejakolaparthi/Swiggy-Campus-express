@@ -1,8 +1,10 @@
 import { staticResponse } from "./static";
-import { Problem, type Env } from "./db";
+import { Problem, setServerClock, type Env } from "./db";
 import { api } from "./router";
 export default {
   async fetch(req: Request, env: Env) {
+    const hasClock = Boolean(env && "CLOCK" in env && env.CLOCK !== undefined);
+    if (hasClock) setServerClock(env.CLOCK);
     try {
       if (!new URL(req.url).pathname.startsWith("/api/"))
         return env.ASSETS ? await env.ASSETS.fetch(req) : staticResponse(req);
@@ -25,6 +27,8 @@ export default {
           headers: { "Cache-Control": "no-store" },
         },
       );
+    } finally {
+      if (hasClock) setServerClock(null);
     }
   },
 };

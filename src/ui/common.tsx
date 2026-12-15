@@ -25,7 +25,13 @@ import {
   CheckCircle2,
 } from "lucide-react";
 import { useCampus } from "./context";
-import { rupees, roles, statusName, type Data } from "../shared";
+import {
+  CAMPUS_TIMEZONE,
+  rupees,
+  roles,
+  statusName,
+  type Data,
+} from "../shared";
 import { api } from "./api";
 import QRCode from "qrcode";
 export function Brand() {
@@ -448,7 +454,21 @@ export const formatTime = (m: number) =>
   String(m % 60).padStart(2, "0") +
   (m >= 720 ? " PM" : " AM");
 export const niceDate = (s: string) =>
-  new Date(s + "T12:00:00").toLocaleDateString("en-IN", {
+  new Date(s + "T12:00:00+05:30").toLocaleDateString("en-IN", {
     day: "numeric",
     month: "short",
+    timeZone: CAMPUS_TIMEZONE,
+  });
+export const formatCampusDate = (s: string | Date) =>
+  new Date(s).toLocaleDateString("en-IN", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    timeZone: CAMPUS_TIMEZONE,
+  });
+export const formatCampusTime = (s: string | Date) =>
+  new Date(s).toLocaleTimeString("en-IN", {
+    hour: "2-digit",
+    minute: "2-digit",
+    timeZone: CAMPUS_TIMEZONE,
   });

@@ -1,3 +1,5 @@
+import { campusClock, dayOffset } from "../shared";
+export { dayOffset };
 export type Row = Record<string, any>;
 export type Env = { DB: D1Database; [key: string]: any };
 export const statement = (db: D1Database, sql: string, ...values: any[]) =>
@@ -11,8 +13,21 @@ export async function all(
 }
 export const one = (db: D1Database, sql: string, ...values: any[]) =>
   statement(db, sql, ...values).first<Row>();
+export type ClockInput = Date | number | string | (() => Date | number | string);
+let serverClockOverride: ClockInput | null = null;
+export function setServerClock(value: ClockInput | null) {
+  serverClockOverride = value;
+}
+export function serverNow(): Date {
+  if (serverClockOverride === null) return new Date();
+  const v =
+    typeof serverClockOverride === "function"
+      ? serverClockOverride()
+      : serverClockOverride;
+  return v instanceof Date ? new Date(v.getTime()) : new Date(v);
+}
 export const uid = (prefix: string) => prefix + crypto.randomUUID();
-export const now = () => new Date().toISOString();
+export const now = () => serverNow().toISOString();
 export class Problem extends Error {
   constructor(
     public status: number,
@@ -38,17 +53,8 @@ export function integer(value: unknown, min: number, max: number) {
   );
   return Number(value);
 }
-export function clock(date = new Date()) {
-  const local = new Date(date.getTime() + 19800000);
-  return {
-    day: local.toISOString().slice(0, 10),
-    minute: local.getUTCHours() * 60 + local.getUTCMinutes(),
-  };
-}
-export function dayOffset(day: string, n: number) {
-  return new Date(Date.parse(day + "T00:00:00Z") + n * 86400000)
-    .toISOString()
-    .slice(0, 10);
+export function clock(date: Date | number | string = serverNow()) {
+  return campusClock(date);
 }
 export function nextDate(cutoff: number) {
   const c = clock();
