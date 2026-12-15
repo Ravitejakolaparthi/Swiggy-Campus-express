@@ -44,7 +44,9 @@ export function Profile() {
   const active =
     c.overview.orders?.filter((o: Data) => o.status >= 0 && o.status < 7) || [];
   const [alerts, setAlerts] = useState(
-    typeof Notification !== "undefined" ? Notification.permission : "unsupported",
+    typeof Notification !== "undefined"
+      ? Notification.permission
+      : "unsupported",
   );
   return (
     <>
@@ -198,8 +200,7 @@ export function Pass() {
               <span className="eyebrow">STEP 1 · BUY FIRST CAMPUS PASS</span>
               <h3>Pay ₹1,000, get ₹1,200 balance</h3>
               <p>
-                Activate your Campus Pass for{" "}
-                <strong>₹1,000</strong> and get{" "}
+                Activate your Campus Pass for <strong>₹1,000</strong> and get{" "}
                 <strong>₹200 free bonus</strong> credited immediately.
               </p>
               <button
@@ -212,7 +213,9 @@ export function Pass() {
             </>
           ) : (
             <>
-              <span className="eyebrow">CAMPUS PASS ACTIVE · RECHARGE ANYTIME</span>
+              <span className="eyebrow">
+                CAMPUS PASS ACTIVE · RECHARGE ANYTIME
+              </span>
               <h3>Recharge Campus Pass</h3>
               <p>Top up your pass balance before placing meal orders.</p>
               <div className="chips">
@@ -361,7 +364,7 @@ export function Pass() {
                     <span>
                       Recharge amount<b>+{rupees(amount)}</b>
                     </span>
-                    {(amount >= 500) && (
+                    {amount >= 500 && (
                       <span>
                         Recharge bonus
                         <b>+{rupees(amount >= 1000 ? 100 : 25)} FREE</b>
@@ -485,8 +488,7 @@ export function Pass() {
               <div>
                 <b>{l.reason}</b>
                 <small>
-                  {l.order_id || "Student Pass"} ·{" "}
-                  {formatCampusDate(l.at)}
+                  {l.order_id || "Student Pass"} · {formatCampusDate(l.at)}
                 </small>
               </div>
               <div>
@@ -539,9 +541,7 @@ export function Checkout({ close }: { close: () => void }) {
     pick = points.find((p: Data) => p.id === point) || points[0],
     s = c.catalog.slots.find((s: Data) => s.id === slot),
     refundCredit =
-      c.editing && c.editing.payment_method !== "online"
-        ? c.editing.total
-        : 0,
+      c.editing && c.editing.payment_method !== "online" ? c.editing.total : 0,
     balance = (c.overview.pass?.balance || 0) + refundCredit;
   return (
     <Modal
@@ -650,7 +650,11 @@ export function Checkout({ close }: { close: () => void }) {
           </label>
           <label>
             Payment method
-            <div className="chips" role="radiogroup" aria-label="Payment method">
+            <div
+              className="chips"
+              role="radiogroup"
+              aria-label="Payment method"
+            >
               <button
                 type="button"
                 className={"chip" + (paymentMethod === "pass" ? " on" : "")}
@@ -723,20 +727,12 @@ export function Checkout({ close }: { close: () => void }) {
                   <select
                     value={simOutcome}
                     onChange={(e) =>
-                      SO(
-                        e.target.value as "success" | "pending" | "failed",
-                      )
+                      SO(e.target.value as "success" | "pending" | "failed")
                     }
                   >
-                    <option value="success">
-                      Simulate Payment: Success
-                    </option>
-                    <option value="pending">
-                      Simulate Payment: Pending
-                    </option>
-                    <option value="failed">
-                      Simulate Payment: Failed
-                    </option>
+                    <option value="success">Simulate Payment: Success</option>
+                    <option value="pending">Simulate Payment: Pending</option>
+                    <option value="failed">Simulate Payment: Failed</option>
                   </select>
                 </label>
               </>
@@ -990,9 +986,7 @@ export function Orders() {
       {o && (
         <Modal
           title={
-            o.status === -1
-              ? "Cancellation & refund receipt"
-              : "Order tracking"
+            o.status === -1 ? "Cancellation & refund receipt" : "Order tracking"
           }
           close={() => S(null)}
         >
@@ -1222,15 +1216,17 @@ export function Assistant() {
     T("");
     const previous = messages
       .filter((m) => m.user)
-      .slice(-3)
+      .slice(-4)
       .map((m) => m.text);
     M((v) => [...v, { user: true, text: q }]);
     try {
       const a = await api("student/assistant", {
         message: q,
         context: previous,
+        previousItems:
+          messages.at(-1)?.items?.map((item: Data) => item.id) ?? [],
       });
-      M((v) => [...v, a]);
+      M((v) => (a.reset ? [a] : [...v, a]));
     } catch (e) {
       M((v) => [...v, { message: (e as Error).message }]);
     } finally {
@@ -1248,7 +1244,7 @@ export function Assistant() {
       </div>
       <h1>AI Meal Assistant</h1>
       <p className="lead">
-        Find a lunch that fits your budget, building and break.
+        Find food, track your order or check your pass balance.
       </p>
       <div className="chat">
         <div className="chat-head">
@@ -1257,16 +1253,27 @@ export function Assistant() {
           </span>
           <div>
             <b>Campus Meal Assistant</b>
-            <small>Connected to campus menu and stock</small>
+            <small>Live menu and stock</small>
           </div>
+          <button
+            type="button"
+            className="btn light"
+            style={{ marginLeft: "auto" }}
+            disabled={busy || !messages.length}
+            onClick={() => {
+              M([]);
+              T("");
+            }}
+          >
+            New chat
+          </button>
         </div>
-        <div className="chat-body">
+        <div className="chat-body" aria-live="polite">
           {!messages.length && (
             <>
               <h2>What sounds good today?</h2>
               <p>
-                Tell me what you like, how much you want to spend, or where
-                you’ll be collecting.
+                Try a request below, then ask “make it for two” or “what else?”
               </p>
               <div className="suggestions">
                 {[
@@ -1309,6 +1316,8 @@ export function Assistant() {
                         </small>
                         <b>
                           {m.quantity} × {rupees(d.price)}
+                          {m.quantity > 1 &&
+                            " = " + rupees(m.quantity * d.price)}
                         </b>
                       </div>
                       <button
@@ -1344,7 +1353,7 @@ export function Assistant() {
               )}
             </div>
           ))}
-          {busy && <p role="status">Checking the campus menu…</p>}
+          {busy && <p role="status">Checking your request…</p>}
           <div ref={bottom} />
         </div>
         <form
@@ -1358,7 +1367,7 @@ export function Assistant() {
             aria-label="Meal request"
             value={text}
             onChange={(e) => T(e.target.value)}
-            placeholder="Ask about a meal, budget or building…"
+            placeholder="Ask about food, orders or your pass…"
             maxLength={600}
           />
           <button

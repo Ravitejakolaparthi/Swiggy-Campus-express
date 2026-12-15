@@ -113,6 +113,124 @@ test("Shared campus lunch workflow", async (t) => {
       assert.equal((await ok("session", role)).user.id, role);
     });
   const cat = await ok("catalog");
+  await t.test(
+    "Assistant keeps refinements separate from topic changes",
+    async () => {
+      const ask = (message, context = [], previousItems = []) =>
+        ok("student/assistant", "student", { message, context, previousItems });
+      for (const text of [
+        "hey",
+        "???",
+        "asdkjf",
+        "recommend something",
+        "how much is it",
+        "what is the weather?",
+      ]) {
+        const a = await ask(text);
+        assert.equal(a.items.length, 0, text);
+        assert.ok(a.message.length > 10);
+      }
+      assert.match(
+        (await ask("How can I cancel my order?")).message,
+        /Cancel order/,
+      );
+      const first = await ask("vegetarian lunch under ₹180", [
+        "where is my order?",
+      ]);
+      assert.ok(first.items.length);
+      const ids = first.items.map((m) => m.id);
+      const second = await ask(
+        "make it for two",
+        ["vegetarian lunch under ₹180"],
+        ids,
+      );
+      assert.equal(second.quantity, 2);
+      assert.ok(
+        second.items.length &&
+          second.items.every((m) => m.veg && m.price * 2 <= 180),
+      );
+      const extra = await ask(
+        "what else?",
+        ["vegetarian lunch under ₹180"],
+        ids,
+      );
+      assert.ok(extra.items.every((m) => !ids.includes(m.id) && m.veg));
+      assert.ok(
+        (
+          await ask("which is cheapest?", ["vegetarian lunch under ₹180"], ids)
+        ).message.includes("₹"),
+      );
+      const bakery = await ask("Show cakes and puffs from Bakery");
+      assert.ok(
+        bakery.items.some((m) => /Puff/.test(m.name)) &&
+          bakery.items.some((m) => /Cake/.test(m.name)),
+      );
+      const changed = await ask("chicken biryani", ["Show Bakery items"]);
+      assert.ok(
+        changed.items.length &&
+          changed.items.every((m) => /Chicken Biryani/i.test(m.name)),
+      );
+      assert.match((await ask("my balance", ["show me rice"])).message, /₹/);
+      assert.equal((await ask("reset")).reset, true);
+    },
+  );
+  await t.test(
+    "Gemini request stays scoped and invalid responses fall back locally",
+    async (t) => {
+      const model = async () => {
+        const response = await app.fetch(
+          new Request("http://campus.test/api/student/assistant", {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              cookie: users.student,
+            },
+            body: JSON.stringify({ message: "vegetarian lunch under ₹100" }),
+          }),
+          { DB, GEMINI_API_KEY: "mock-key" },
+        );
+        return response.json();
+      };
+      let body;
+      const mocked = t.mock.method(globalThis, "fetch", async (url, init) => {
+        body = JSON.parse(init.body);
+        assert.match(url, /generativelanguage/);
+        return Response.json({
+          choices: [
+            {
+              message: {
+                tool_calls: [
+                  {
+                    function: {
+                      name: "handle_campus_request",
+                      arguments: JSON.stringify({
+                        topic: "menu",
+                        veg: "nonveg",
+                        budget: 1000,
+                        reply: "Fake price",
+                      }),
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        });
+      });
+      const a = await model();
+      assert.match(a.mode, /Gemini/);
+      assert.ok(
+        a.items.length && a.items.every((m) => m.veg && m.price <= 100),
+      );
+      assert.ok(!a.message.includes("Fake price"));
+      assert.ok(!JSON.stringify(body).includes("student@campus.demo"));
+      mocked.mock.mockImplementation(
+        async () => new Response("", { status: 429 }),
+      );
+      assert.match((await model()).mode, /fallback/);
+      mocked.mock.restore();
+    },
+  );
   const late = cat.slots.find((x) => x.id === "late");
   const form = {
     items: [
@@ -441,34 +559,31 @@ test("Shared campus lunch workflow", async (t) => {
       );
     },
   );
-  await t.test(
-    "Placed orders cannot be edited via replaceOrder",
-    async () => {
-      const before = (await view("student")).pass.balance;
-      const x = await ok("student/checkout", "student", {
-        ...form,
-        items: [{ id: "rice", qty: 1 }],
-        total: 75,
-        requestKey: randomUUID(),
-      });
-      const editAttempt = await call("student/checkout", "student", {
-        ...form,
-        replaceOrder: x.id,
-        items: [{ id: "meals", qty: 2 }],
-        total: 170,
-        building: "bill-gates",
-        point: "bill-gates-p",
-        requestKey: randomUUID(),
-      });
-      assert.equal(editAttempt.status, 400);
-      assert.equal(
-        (await view("student")).orders.find((o) => o.id === x.id).status,
-        0,
-      );
-      await ok("student/cancel", "student", { order: x.id });
-      assert.equal((await view("student")).pass.balance, before);
-    },
-  );
+  await t.test("Placed orders cannot be edited via replaceOrder", async () => {
+    const before = (await view("student")).pass.balance;
+    const x = await ok("student/checkout", "student", {
+      ...form,
+      items: [{ id: "rice", qty: 1 }],
+      total: 75,
+      requestKey: randomUUID(),
+    });
+    const editAttempt = await call("student/checkout", "student", {
+      ...form,
+      replaceOrder: x.id,
+      items: [{ id: "meals", qty: 2 }],
+      total: 170,
+      building: "bill-gates",
+      point: "bill-gates-p",
+      requestKey: randomUUID(),
+    });
+    assert.equal(editAttempt.status, 400);
+    assert.equal(
+      (await view("student")).orders.find((o) => o.id === x.id).status,
+      0,
+    );
+    await ok("student/cancel", "student", { order: x.id });
+    assert.equal((await view("student")).pass.balance, before);
+  });
   await t.test("Collected Dosa earns exactly one ₹5 reward", async () => {
     const balance = (await view("student")).pass.balance;
     const x = await ok("student/checkout", "student", {
