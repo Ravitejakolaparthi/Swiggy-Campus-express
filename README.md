@@ -54,7 +54,9 @@ For a cancellation demonstration, place another order and cancel before the kitc
 
 ## AI and Swiggy integration
 
-The meal assistant defaults to a local intent parser. It looks up dishes, prices, stock, budget, servings, preparation time and collection options in the live campus database. To enable a compatible function-calling model, configure server environment variables `LLM_API_KEY`, `LLM_MODEL` and optionally `LLM_BASE_URL` (defaults to the OpenAI v1 API). The model can request a menu search. The server owns filtering and checkout. Unavailable inference falls back to local recommendations.
+The student assistant uses live menu data. For Gemini, set `GEMINI_API_KEY` in the backend environment and optionally override `LLM_MODEL` (default `gemini-3.5-flash-lite`). Keep keys out of Git and Vercel client code. An existing `LLM_API_KEY` takes precedence for OpenAI-compatible providers with optional `LLM_BASE_URL`. Use one provider configuration at a time.
+
+Gemini interprets meal requests and can ask clarifying questions. Requests can include recent chat text, dish names and campus choices. The server calculates availability and totals, and retrieves account details locally. Do not send sensitive information in chat. The server falls back to local rules if the provider is absent, unavailable, or over the process limit of 12 calls per minute. Set provider quotas separately. Chat history is held in the open assistant view. New chat clears it. Try “vegetarian lunch under ₹180”, “make it for two”, “what else?” and then “my balance”.
 
 The authenticated student's full menu includes **Check Swiggy discovery** after entering a search. Live discovery requires an authorized access token and campus coordinates. Campus checkout always operates on local campus inventory. See [Swiggy integration details](docs/swiggy.md).
 

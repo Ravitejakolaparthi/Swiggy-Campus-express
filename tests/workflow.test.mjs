@@ -114,6 +114,142 @@ test("Shared campus lunch workflow", async (t) => {
       assert.equal((await ok("session", role)).user.id, role);
     });
   const cat = await ok("catalog");
+  await t.test(
+    "Assistant keeps refinements separate from topic changes",
+    async () => {
+      const ask = (message, context = [], previousItems = []) =>
+        ok("student/assistant", "student", { message, context, previousItems });
+      for (const text of [
+        "hey",
+        "???",
+        "asdkjf",
+        "recommend something",
+        "how much is it",
+        "what is the weather?",
+      ]) {
+        const a = await ask(text);
+        assert.equal(a.items.length, 0, text);
+        assert.ok(a.message.length > 10);
+      }
+      assert.match(
+        (await ask("How can I cancel my order?")).message,
+        /Cancel order/,
+      );
+      const first = await ask("vegetarian lunch under ₹180", [
+        "where is my order?",
+      ]);
+      assert.ok(first.items.length);
+      const ids = first.items.map((m) => m.id);
+      const second = await ask(
+        "make it for two",
+        ["vegetarian lunch under ₹180"],
+        ids,
+      );
+      assert.equal(second.quantity, 2);
+      assert.ok(
+        second.items.length &&
+          second.items.every((m) => m.veg && m.price * 2 <= 180),
+      );
+      const extra = await ask(
+        "what else?",
+        ["vegetarian lunch under ₹180"],
+        ids,
+      );
+      assert.ok(extra.items.every((m) => !ids.includes(m.id) && m.veg));
+      assert.ok(
+        (
+          await ask("which is cheapest?", ["vegetarian lunch under ₹180"], ids)
+        ).message.includes("₹"),
+      );
+      const bakery = await ask("Show cakes and puffs from Bakery");
+      assert.ok(
+        bakery.items.some((m) => /Puff/.test(m.name)) &&
+          bakery.items.some((m) => /Cake/.test(m.name)),
+      );
+      const changed = await ask("chicken biryani", ["Show Bakery items"]);
+      assert.ok(
+        changed.items.length &&
+          changed.items.every((m) => /Chicken Biryani/i.test(m.name)),
+      );
+      assert.match((await ask("my balance", ["show me rice"])).message, /₹/);
+      assert.equal((await ask("reset")).reset, true);
+    },
+  );
+  await t.test(
+    "Gemini request stays scoped and invalid responses fall back locally",
+    async (t) => {
+      const model = async (
+        message = "I would like a vegetarian lunch under ₹100",
+      ) => {
+        const response = await app.fetch(
+          new Request("http://campus.test/api/student/assistant", {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              cookie: users.student,
+            },
+            body: JSON.stringify({ message }),
+          }),
+          { DB, GEMINI_API_KEY: "mock-key" },
+        );
+        return response.json();
+      };
+      let body;
+      const mocked = t.mock.method(globalThis, "fetch", async (url, init) => {
+        body = JSON.parse(init.body);
+        assert.match(url, /generativelanguage/);
+        return Response.json({
+          choices: [
+            {
+              message: {
+                tool_calls: [
+                  {
+                    function: {
+                      name: "handle_campus_request",
+                      arguments: JSON.stringify({
+                        topic: "menu",
+                        veg: "nonveg",
+                        budget: 1000,
+                        reply: "Fake price",
+                      }),
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        });
+      });
+      const absent = await model("is lemon tea there?");
+      assert.match(absent.message, /^No, lemon tea/);
+      assert.equal(absent.items.length, 0);
+      assert.match(
+        (await model("is masala tea there?")).message,
+        /^Yes, Masala Tea is ₹15/,
+      );
+      assert.match(
+        (await model("how much is masala tea?")).message,
+        /^Masala Tea is ₹15/,
+      );
+      assert.match(
+        (await model("do you have lemon tea?")).message,
+        /^No, lemon tea/,
+      );
+      assert.equal(mocked.mock.callCount(), 0);
+      const a = await model();
+      assert.match(a.mode, /Gemini/);
+      assert.ok(
+        a.items.length && a.items.every((m) => m.veg && m.price <= 100),
+      );
+      assert.ok(!a.message.includes("Fake price"));
+      assert.ok(!JSON.stringify(body).includes("student@campus.demo"));
+      mocked.mock.mockImplementation(
+        async () => new Response("", { status: 429 }),
+      );
+      assert.match((await model()).mode, /fallback/);
+      mocked.mock.restore();
+    },
+  );
   const late = cat.slots.find((x) => x.id === "late");
   const form = {
     items: [
