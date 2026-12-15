@@ -16,8 +16,7 @@ import {
   catalog,
   studentView,
   kitchenView,
-  orderView,
-  batchGroups,
+  deliveryView,
   adminView,
 } from "./views";
 import {
@@ -32,6 +31,11 @@ import {
   routeStep,
   handoff,
   defer,
+  resolveOverdueOrder,
+  dishStep,
+  packPacket,
+  refundStep,
+  adminCancel,
 } from "./orders";
 import { manageMenu } from "./menu";
 import { recommend } from "./assistant";
@@ -85,8 +89,7 @@ export async function api(req: Request, env: Env) {
   if (!post && action === "overview") {
     if (role === "student") return studentView(db, u);
     if (role === "canteen") return kitchenView(db, u);
-    if (role === "delivery")
-      return { batches: batchGroups(await orderView(db, role, u)) };
+    if (role === "delivery") return deliveryView(db, u);
     if (role === "admin") return adminView(db);
   }
   check(post, "Unknown endpoint.", 404);
@@ -163,6 +166,14 @@ export async function api(req: Request, env: Env) {
     } else if (action === "packet") {
       await verifyPacket(db, u, p);
       return { ok: true };
+    } else if (action === "resolve") {
+      return await resolveOverdueOrder(db, u, p);
+    } else if (action === "dish-step") {
+      return await dishStep(db, u, p);
+    } else if (action === "pack-packet") {
+      return await packPacket(db, u, p);
+    } else if (action === "refund-step") {
+      return await refundStep(db, u, p);
     } else throw new Problem(404, "Unknown kitchen action.");
   } else if (role === "delivery") {
     if (action === "location") {
@@ -218,6 +229,12 @@ export async function api(req: Request, env: Env) {
   } else if (role === "admin" && action === "exception") {
     await defer(db, u, p);
     return { ok: true };
+  } else if (role === "admin" && action === "resolve") {
+    return await resolveOverdueOrder(db, u, p);
+  } else if (role === "admin" && action === "refund-step") {
+    return await refundStep(db, u, p);
+  } else if (role === "admin" && action === "cancel") {
+    return await adminCancel(db, u, p);
   } else throw new Problem(404, "Unknown action.");
   return { ok: true };
 }

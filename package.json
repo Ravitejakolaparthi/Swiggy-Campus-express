@@ -10,7 +10,7 @@
     "dev": "node scripts/dev.mjs",
     "start": "node --env-file-if-exists=.env scripts/local.mjs",
     "build": "node scripts/build.mjs",
-    "test": "node --test tests/workflow.test.mjs",
+    "test": "node --test tests/workflow.test.mjs tests/portal-consistency.test.mjs tests/payments-refunds.test.mjs",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

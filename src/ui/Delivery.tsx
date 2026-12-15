@@ -13,11 +13,13 @@ import {
 import { useCampus } from "./context";
 import { api } from "./api";
 import { Stat, Empty, Pill, Modal, niceDate } from "./common";
-import type { Data } from "../shared";
+import { campusDay, type Data } from "../shared";
 
 export function Delivery() {
   const c = useCampus();
-  const [tab, T] = useState<"ready" | "active" | "done">("ready"),
+  const [tab, T] = useState<
+      "ready" | "picked" | "delivering" | "done" | "history" | "review"
+    >("ready"),
     [vendor, G] = useState(""),
     [slotFilter, SL] = useState(""),
     [verify, V] = useState<Data | null>(null),
@@ -82,28 +84,61 @@ export function Delivery() {
   }
 
   const batches: Data[] = c.overview.batches || [];
-  const allOrders: Data[] = batches.flatMap((b) =>
-    b.orders.map((o: Data) => ({ ...o, batchMeta: b })),
+  const allOrders: Data[] =
+    c.overview.orders?.map((o: Data) => ({
+      ...o,
+      batchMeta: batches.find((b) => b.id === o.batch_id) || {
+        id: o.batch_id,
+        orders: [],
+      },
+    })) ||
+    batches.flatMap((b) =>
+      b.orders.map((o: Data) => ({ ...o, batchMeta: b })),
+    );
+  const stats = c.overview.stats || {};
+  const todayStr = c.catalog.today || campusDay();
+  const confirmedOrders = allOrders.filter(
+    (o) => o.status === 0 && !o.overdue,
   );
-  const readyOrders = allOrders.filter((o) => o.status === 2);
-  const pickedUpOrders = allOrders.filter(
-    (o) => o.status >= 3 && o.status < 7,
+  const preparingOrders = allOrders.filter(
+    (o) => o.status === 1 && !o.overdue,
   );
-  const kitchenOrders = allOrders.filter((o) => o.status < 2);
-  const doneOrders = allOrders.filter((o) => o.status === 7);
+  const readyOrders = allOrders.filter((o) => o.status === 2 && !o.overdue);
+  const pickedUpOrders = allOrders.filter((o) => o.status === 3 && !o.overdue);
+  const deliveringOrders = allOrders.filter(
+    (o) => o.status >= 4 && o.status < 7 && !o.overdue,
+  );
+  const deliveredTodayOrders = allOrders.filter(
+    (o) =>
+      o.status === 7 &&
+      (o.completedToday ?? campusDay(o.handover_at || o.updated_at) === todayStr),
+  );
+  const previousHistoryOrders = allOrders.filter(
+    (o) =>
+      o.status === 7 &&
+      (o.historicalDelivery ??
+        campusDay(o.handover_at || o.updated_at) < todayStr),
+  );
+  const needsReviewOrders = allOrders.filter((o) => o.overdue);
 
   const list =
     tab === "ready"
       ? readyOrders
-      : tab === "active"
+      : tab === "picked"
         ? pickedUpOrders
-        : doneOrders;
+        : tab === "delivering"
+          ? deliveringOrders
+          : tab === "done"
+            ? deliveredTodayOrders
+            : tab === "history"
+              ? previousHistoryOrders
+              : needsReviewOrders;
   const shown = list.filter(
     (o) =>
       (!vendor || o.vendor === vendor) &&
       (!slotFilter || o.slot_id === slotFilter),
   );
-  const canteenNames = [...new Set(allOrders.map((o) => o.vendor))];
+  const canteenNames = [...new Set(list.map((o) => o.vendor))];
 
   function prompt(o: Data, packet: boolean) {
     V({ o, packet });
@@ -122,14 +157,31 @@ export function Delivery() {
         the canteen, mark picked up, and hand over to the student.
       </p>
       <div className="stats">
-        <Stat label="Ready at canteens" value={readyOrders.length} />
-        <Stat label="Picked up / delivering" value={pickedUpOrders.length} />
-        <Stat label="Preparing at kitchens" value={kitchenOrders.length} />
         <Stat
-          label="Canteens with pickups"
-          value={new Set(readyOrders.map((o) => o.vendor)).size}
+          label="Confirmed"
+          value={stats.confirmed ?? confirmedOrders.length}
         />
-        <Stat label="Delivered today" value={doneOrders.length} />
+        <Stat
+          label="Preparing"
+          value={stats.preparing ?? preparingOrders.length}
+        />
+        <Stat
+          label="Ready for pickup"
+          value={stats.ready ?? readyOrders.length}
+        />
+        <Stat label="Picked up" value={stats.pickedUp ?? pickedUpOrders.length} />
+        <Stat
+          label="Delivering"
+          value={stats.delivering ?? deliveringOrders.length}
+        />
+        <Stat
+          label="Delivered today"
+          value={stats.deliveredToday ?? deliveredTodayOrders.length}
+        />
+        <Stat
+          label="Previous history"
+          value={stats.previousHistory ?? previousHistoryOrders.length}
+        />
       </div>
 
       <div className="tabs">
@@ -137,20 +189,40 @@ export function Delivery() {
           className={tab === "ready" ? "active" : ""}
           onClick={() => T("ready")}
         >
-          Ready at canteens ({readyOrders.length})
+          Ready for pickup ({readyOrders.length})
         </button>
         <button
-          className={tab === "active" ? "active" : ""}
-          onClick={() => T("active")}
+          className={tab === "picked" ? "active" : ""}
+          onClick={() => T("picked")}
         >
-          Picked up & delivering ({pickedUpOrders.length})
+          Picked up ({pickedUpOrders.length})
+        </button>
+        <button
+          className={tab === "delivering" ? "active" : ""}
+          onClick={() => T("delivering")}
+        >
+          Delivering ({deliveringOrders.length})
         </button>
         <button
           className={tab === "done" ? "active" : ""}
           onClick={() => T("done")}
         >
-          Delivered ({doneOrders.length})
+          Delivered today ({deliveredTodayOrders.length})
         </button>
+        <button
+          className={tab === "history" ? "active" : ""}
+          onClick={() => T("history")}
+        >
+          Previous history ({previousHistoryOrders.length})
+        </button>
+        {needsReviewOrders.length > 0 && (
+          <button
+            className={tab === "review" ? "active" : ""}
+            onClick={() => T("review")}
+          >
+            Needs review ({needsReviewOrders.length})
+          </button>
+        )}
       </div>
 
       <div className="filter-panel compact">
@@ -181,13 +253,21 @@ export function Delivery() {
 
       {!shown.length && (
         <Empty>
-          {tab === "ready"
-            ? kitchenOrders.length
-              ? `No orders ready yet. ${kitchenOrders.length} order(s) are still being prepared at canteens.`
-              : "No orders waiting for pickup at any canteen."
-            : tab === "active"
-              ? "No picked-up orders in transit."
-              : "No completed deliveries yet."}
+          {list.length
+            ? `No matching orders for the selected filters (${list.length} total in this tab).`
+            : tab === "ready"
+              ? confirmedOrders.length + preparingOrders.length > 0
+                ? `No orders ready yet. ${confirmedOrders.length} confirmed and ${preparingOrders.length} preparing at canteens.`
+                : "No orders waiting for pickup at any canteen."
+              : tab === "picked"
+                ? "No picked-up orders awaiting departure."
+                : tab === "delivering"
+                  ? "No orders currently out for delivery."
+                  : tab === "done"
+                    ? "No deliveries completed today yet."
+                    : tab === "history"
+                      ? "No previous delivery history."
+                      : "No previous-day orders need review."}
         </Empty>
       )}
 

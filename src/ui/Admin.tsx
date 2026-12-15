@@ -7,8 +7,8 @@ import {
   Route,
 } from "lucide-react";
 import { useCampus } from "./context";
-import { Stat, Modal } from "./common";
-import type { Data } from "../shared";
+import { Stat, Modal, Pill, niceDate } from "./common";
+import { paymentStatusLabel, rupees, type Data } from "../shared";
 function Bars({ values }: { values: Record<string, number> }) {
   const max = Math.max(1, ...Object.values(values));
   return (
@@ -30,9 +30,13 @@ export function Admin() {
   const c = useCampus(),
     a = c.overview;
   const [batch, B] = useState<Data | null>(null),
-    [reason, R] = useState("");
+    [reason, R] = useState(""),
+    [resolving, RV] = useState<Data | null>(null),
+    [resAction, RA] = useState<"complete" | "cancel">("cancel"),
+    [resReason, RR] = useState("");
   const buildings: Data[] = a.buildings || [],
-    batches: Data[] = a.batches || [];
+    batches: Data[] = a.batches || [],
+    unresolvedOrders: Data[] = a.unresolvedOrders || [];
   return (
     <div className="portal">
       <div className="eyebrow">
@@ -40,13 +44,19 @@ export function Admin() {
       </div>
       <h1>Campus operations</h1>
       <p className="lead">
-        Aditya University · Aggregate service activity across campus.
+        Aditya University · Today’s operations and historical service analytics.
       </p>
       <div className="stats">
-        <Stat label="Orders placed today" value={a.today} />
-        <Stat label="Active orders" value={a.active} />
-        <Stat label="Completed today" value={a.completed} />
-        <Stat label="Active batches" value={batches.length} />
+        <Stat label="Today’s orders" value={a.today ?? 0} />
+        <Stat label="Active orders" value={a.active ?? 0} />
+        <Stat label="Completed orders" value={a.completed ?? 0} />
+        <Stat label="Cancelled orders" value={a.cancelled ?? 0} />
+        <Stat
+          label="Active delivery batches"
+          value={a.activeBatches ?? batches.length}
+        />
+        <Stat label="Delayed orders" value={a.delayed ?? 0} />
+        <Stat label="Previous unresolved" value={a.unresolved ?? 0} />
       </div>
       <div className="two-grid">
         <section className="panel">
@@ -166,7 +176,7 @@ export function Admin() {
             <Stat
               key={label}
               label={label}
-              value={n == null ? "—" : n + " " + u}
+              value={n == null ? "No data" : n + " " + u}
             />
           ))}
         </div>
@@ -200,6 +210,36 @@ export function Admin() {
         ))}
         {!batches.length && <p>No active routes.</p>}
       </section>
+      <section className="panel">
+        <h2>Previous unresolved orders (Needs review)</h2>
+        {unresolvedOrders.map((o) => (
+          <div className="ledger-line" key={o.id}>
+            <div>
+              <b className="ref">{o.id}</b> · <b>{o.vendor}</b>
+              <small>
+                {o.building} ({o.point}) · Service {niceDate(o.service_date)} ·{" "}
+                {o.slot} · {rupees(o.total)} (
+                {o.payment_method === "online" ? "Online" : "Campus Pass"} ·{" "}
+                {paymentStatusLabel(o.payment_status)})
+              </small>
+            </div>
+            <Pill n={o.status} />
+            <button
+              className="btn outline small"
+              onClick={() => {
+                RV(o);
+                RA(o.status >= 3 ? "complete" : "cancel");
+                RR("");
+              }}
+            >
+              Resolve
+            </button>
+          </div>
+        ))}
+        {!unresolvedOrders.length && (
+          <p>No previous-day unresolved orders.</p>
+        )}
+      </section>
       <p className="substats">
         {a.vendors
           ?.map((v: Data) => v.n + " " + v.kind.toLowerCase() + "s")
@@ -230,6 +270,65 @@ export function Admin() {
             }}
           >
             Authorize recovery route
+          </button>
+        </Modal>
+      )}
+      {resolving && (
+        <Modal
+          title={`Resolve overdue order ${resolving.id}`}
+          close={() => RV(null)}
+        >
+          <p>
+            {resolving.vendor} · {niceDate(resolving.service_date)} ·{" "}
+            {resolving.slot} · {rupees(resolving.total)} (
+            {resolving.payment_method === "online" ? "Online" : "Campus Pass"} ·{" "}
+            {paymentStatusLabel(resolving.payment_status)})
+          </p>
+          <label>
+            Resolution action
+            <select
+              value={resAction}
+              onChange={(e) =>
+                RA(e.target.value === "complete" ? "complete" : "cancel")
+              }
+            >
+              <option value="cancel">
+                Cancel & refund (restores stock / processes refund)
+              </option>
+              <option value="complete">
+                Mark completed (confirmed handoff)
+              </option>
+            </select>
+          </label>
+          <label>
+            Recorded reason (minimum 5 characters)
+            <textarea
+              value={resReason}
+              onChange={(e) => RR(e.target.value)}
+              placeholder="Explain how this previous-day order was resolved..."
+            />
+          </label>
+          <button
+            className="btn primary"
+            disabled={c.busy || resReason.trim().length < 5}
+            onClick={async () => {
+              if (
+                await c.act(
+                  "admin/resolve",
+                  {
+                    order: resolving.id,
+                    action: resAction,
+                    reason: resReason.trim(),
+                  },
+                  `Order ${resolving.id} resolved.`,
+                )
+              ) {
+                RV(null);
+                RR("");
+              }
+            }}
+          >
+            Confirm resolution
           </button>
         </Modal>
       )}

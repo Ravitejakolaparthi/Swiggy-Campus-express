@@ -11,11 +11,13 @@ export const stages = [
 export const statusName = (n: number) => (n === -1 ? "Cancelled" : stages[n]);
 export const paymentStatusLabel = (status?: string) =>
   ({
-    pending: "Payment pending",
+    pending: "Payment pending (Simulated)",
     paid: "Paid",
+    refund_requested: "Refund requested (Simulated)",
     refund_pending: "Demo refund pending (no live provider)",
     refunded: "Refunded",
-    failed: "Payment failed",
+    refund_failed: "Refund failed (Simulated)",
+    failed: "Payment failed (Simulated)",
     not_applicable: "Not applicable",
   })[status || "paid"] || "Paid";
 export type Data = Record<string, any>;
@@ -37,3 +39,182 @@ export const mealCategories = [
   "Budget Meals",
 ];
 export const demoDomain = "@campus.demo";
+export const CAMPUS_TIMEZONE = "Asia/Kolkata";
+
+const istFormatter = new Intl.DateTimeFormat("en-CA", {
+  timeZone: CAMPUS_TIMEZONE,
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  hourCycle: "h23",
+});
+
+export function campusClock(input: Date | string | number = new Date()) {
+  const date = input instanceof Date ? input : new Date(input);
+  const parts: Record<string, string> = {};
+  for (const p of istFormatter.formatToParts(date)) {
+    if (p.type !== "literal") parts[p.type] = p.value;
+  }
+  const hour = Number(parts.hour);
+  const min = Number(parts.minute);
+  const second = Number(parts.second);
+  return {
+    day: `${parts.year}-${parts.month}-${parts.day}`,
+    hour,
+    minute: hour * 60 + min,
+    second,
+  };
+}
+
+export function campusDay(input: Date | string | number = new Date()) {
+  return campusClock(input).day;
+}
+
+export function dayOffset(day: string, n: number) {
+  return new Date(Date.parse(day + "T00:00:00Z") + n * 86400000)
+    .toISOString()
+    .slice(0, 10);
+}
+
+export function msUntilNextCampusMidnight(
+  input: Date | string | number = new Date(),
+) {
+  const date = input instanceof Date ? input : new Date(input);
+  const nextDay = dayOffset(campusDay(date), 1);
+  const nextMidnightMs = Date.parse(nextDay + "T00:00:00+05:30");
+  return Math.max(250, nextMidnightMs - date.getTime() + 250);
+}
+
+export function resolveOrderSchedule<
+  T extends Record<string, any>,
+>(options: {
+  slots: T[];
+  slotId?: string;
+  requestedDate?: string;
+  at?: Date | string | number;
+}) {
+  const serviceDate = campusDay(options.at);
+  const slot = options.slotId
+    ? options.slots.find((s) => s.id === options.slotId) || null
+    : null;
+  const dateMatches =
+    options.requestedDate === undefined ||
+    options.requestedDate === serviceDate;
+  return { serviceDate, slot, dateMatches };
+}
+
+export type OrderBucket =
+  | "today"
+  | "upcoming"
+  | "completed"
+  | "cancelled"
+  | "needs_review";
+
+export function classifyOrder(
+  o: {
+    status: number;
+    service_date: string;
+    created_at?: string;
+    updated_at?: string;
+    handover_at?: string | null;
+    cancelled_at?: string | null;
+  },
+  todayStr: string = campusDay(),
+): {
+  bucket: OrderBucket;
+  overdue: boolean;
+  placedToday: boolean;
+  completedToday: boolean;
+  cancelledToday: boolean;
+  historicalDelivery: boolean;
+} {
+  const overdue = o.service_date < todayStr && o.status >= 0 && o.status < 7;
+  const bucket: OrderBucket =
+    o.status === -1
+      ? "cancelled"
+      : o.status === 7
+        ? "completed"
+        : overdue
+          ? "needs_review"
+          : o.service_date > todayStr
+            ? "upcoming"
+            : "today";
+  const placedToday = o.created_at ? campusDay(o.created_at) === todayStr : false;
+  const handoverRef = o.handover_at || (o.status === 7 ? o.updated_at : null);
+  const completedToday =
+    o.status === 7 && Boolean(handoverRef && campusDay(handoverRef) === todayStr);
+  const historicalDelivery =
+    o.status === 7 && Boolean(handoverRef && campusDay(handoverRef) < todayStr);
+  const cancelRef = o.cancelled_at || (o.status === -1 ? o.updated_at : null);
+  const cancelledToday =
+    o.status === -1 && Boolean(cancelRef && campusDay(cancelRef) === todayStr);
+  return {
+    bucket,
+    overdue,
+    placedToday,
+    completedToday,
+    cancelledToday,
+    historicalDelivery,
+  };
+}
+
+export type PrepUrgency = "Delayed" | "Urgent" | "Due soon" | "On time";
+
+export function computePrepPriority(
+  order: {
+    service_date?: string;
+    start_min?: number;
+    status?: number;
+    lines?: { qty: number; prep: number; packed_qty?: number }[];
+    [key: string]: any;
+  },
+  at: Date | string | number = new Date(),
+): {
+  urgency: PrepUrgency;
+  rank: number;
+  minutesLeft: number;
+  deadlineMin: number;
+} {
+  const c = campusClock(at);
+  const deadlineMin = Number(order.start_min || 780);
+  const dayDiff = Math.round(
+    (Date.parse(order.service_date + "T00:00:00Z") -
+      Date.parse(c.day + "T00:00:00Z")) /
+      86400000,
+  );
+  const minutesLeft = dayDiff * 1440 + deadlineMin - c.minute;
+  const lines = order.lines || [];
+  const remainingMeals = lines.reduce(
+    (n, l) => n + Math.max(0, Number(l.qty) - Number(l.packed_qty || 0)),
+    0,
+  );
+  const maxPrep = lines.reduce(
+    (m, l) =>
+      Number(l.qty) > Number(l.packed_qty || 0)
+        ? Math.max(m, Number(l.prep || 10))
+        : m,
+    0,
+  );
+  const packingAndDeliveryBuffer = Math.max(5, remainingMeals * 1.5 + 5);
+  const neededMinutes = maxPrep + packingAndDeliveryBuffer;
+  const urgency: PrepUrgency =
+    minutesLeft < 0
+      ? "Delayed"
+      : minutesLeft <= Math.max(20, neededMinutes)
+        ? "Urgent"
+        : minutesLeft <= neededMinutes + 30
+          ? "Due soon"
+          : "On time";
+  const rank =
+    urgency === "Delayed"
+      ? 0
+      : urgency === "Urgent"
+        ? 1
+        : urgency === "Due soon"
+          ? 2
+          : 3;
+  return { urgency, rank, minutesLeft, deadlineMin };
+}

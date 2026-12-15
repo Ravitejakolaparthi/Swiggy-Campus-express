@@ -42,7 +42,7 @@ test("Shared campus lunch workflow", async (t) => {
     },
   };
   const users = {};
-  async function call(path, role, body) {
+  async function call(path, role, body, clockIso) {
     const headers = {
       "content-type": "application/json",
       cookie: users[role] || "",
@@ -53,7 +53,7 @@ test("Shared campus lunch workflow", async (t) => {
         headers,
         body: body ? JSON.stringify(body) : undefined,
       }),
-      { DB },
+      clockIso ? { DB, CLOCK: clockIso } : { DB },
     );
     const data = await response.json();
     return {
@@ -62,8 +62,8 @@ test("Shared campus lunch workflow", async (t) => {
       cookie: response.headers.get("Set-Cookie")?.split(";")[0],
     };
   }
-  async function ok(path, role, body) {
-    const r = await call(path, role, body);
+  async function ok(path, role, body, clockIso) {
+    const r = await call(path, role, body, clockIso);
     assert.equal(r.status, 200, JSON.stringify(r.data));
     return r.data;
   }
@@ -827,6 +827,127 @@ test("Shared campus lunch workflow", async (t) => {
         message: "Show Bakery items",
       });
       assert(bakeryHelp.items.some((i) => i.vendor === "Bakery"));
+    },
+  );
+  await t.test(
+    "IST midnight boundary, cross-day handover, and separate event timestamps",
+    async () => {
+      const beforeMidnight = "2026-12-20T18:29:30.000Z"; // 2026-12-20 23:59:30 IST
+      const atMidnight = "2026-12-20T18:30:00.000Z"; // 2026-12-21 00:00:00 IST
+      const afterMidnightPrep = "2026-12-20T18:31:00.000Z"; // 2026-12-21 00:01:00 IST
+      const afterMidnightHandover = "2026-12-20T18:35:00.000Z"; // 2026-12-21 00:05:00 IST
+      const afterMidnightCancel = "2026-12-20T18:36:00.000Z"; // 2026-12-21 00:06:00 IST
+
+      const catBefore = await ok("catalog", null, null, beforeMidnight);
+      assert.equal(catBefore.today, "2026-12-20");
+      assert(catBefore.slots.every((s) => s.date === "2026-12-20"));
+
+      const catMidnight = await ok("catalog", null, null, atMidnight);
+      assert.equal(catMidnight.today, "2026-12-21");
+      assert(catMidnight.slots.every((s) => s.date === "2026-12-21"));
+
+      const crossOrder = await ok(
+        "student/checkout",
+        "student",
+        {
+          ...form,
+          slot: "evening",
+          date: "2026-12-20",
+          items: [{ id: "rice", qty: 1 }],
+          total: 75,
+          requestKey: randomUUID(),
+        },
+        beforeMidnight,
+      );
+      const cancelLaterOrder = await ok(
+        "student/checkout",
+        "student",
+        {
+          ...form,
+          slot: "late",
+          date: "2026-12-20",
+          items: [{ id: "rice", qty: 1 }],
+          total: 75,
+          requestKey: randomUUID(),
+        },
+        "2026-12-20T18:29:45.000Z",
+      );
+
+      const beforeMidnightPrep = "2026-12-20T18:29:40.000Z";
+      await ok(
+        "canteen/batch",
+        "canteen",
+        { orders: [crossOrder.id], target: 2 },
+        beforeMidnightPrep,
+      );
+      await ok(
+        "delivery/pickup",
+        "delivery",
+        { order: crossOrder.id },
+        beforeMidnightPrep,
+      );
+      const pickedCross = (
+        await ok("student/overview", "student", null, beforeMidnightPrep)
+      ).orders.find((o) => o.id === crossOrder.id);
+      for (const from of [3, 4, 5]) {
+        await ok(
+          "delivery/route",
+          "delivery",
+          { batch: pickedCross.batch_id, from },
+          beforeMidnightPrep,
+        );
+      }
+      await ok(
+        "delivery/handoff",
+        "delivery",
+        { order: crossOrder.id, code: pickedCross.secret },
+        afterMidnightHandover,
+      );
+      await ok(
+        "student/cancel",
+        "student",
+        { order: cancelLaterOrder.id, reason: "Next day cancel" },
+        afterMidnightCancel,
+      );
+
+      const sView = await ok(
+        "student/overview",
+        "student",
+        null,
+        afterMidnightCancel,
+      );
+      const delivered = sView.orders.find((o) => o.id === crossOrder.id);
+      assert.equal(delivered.service_date, "2026-12-20");
+      assert.equal(delivered.placed_at, beforeMidnight);
+      assert.equal(delivered.created_at, beforeMidnight);
+      assert.equal(delivered.handover_at, afterMidnightHandover);
+      assert.equal(delivered.cancelled_at, null);
+
+      const cancelled = sView.orders.find((o) => o.id === cancelLaterOrder.id);
+      assert.equal(cancelled.service_date, "2026-12-20");
+      assert.equal(cancelled.placed_at, "2026-12-20T18:29:45.000Z");
+      assert.equal(cancelled.cancelled_at, afterMidnightCancel);
+      assert.equal(cancelled.handover_at, null);
+
+      const kView = await ok(
+        "canteen/overview",
+        "canteen",
+        null,
+        afterMidnightCancel,
+      );
+      const kDelivered = kView.orders.find((o) => o.id === crossOrder.id);
+      assert.equal(kDelivered.handover_at, afterMidnightHandover);
+
+      const aView = await ok(
+        "admin/overview",
+        "admin",
+        null,
+        afterMidnightCancel,
+      );
+      assert.equal(aView.today, 0);
+      assert.equal(aView.completed, 1);
+      assert.equal(aView.cancelled, 1);
+      assert(aView.history["2026-12-20"] >= 1);
     },
   );
 });

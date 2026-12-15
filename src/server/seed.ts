@@ -3,6 +3,7 @@ import {
   clock,
   dayOffset,
   nextDate,
+  now,
   one,
   statement,
   type Row,
@@ -1043,6 +1044,52 @@ const menu = [
   ],
 ];
 export async function seed(db: D1Database) {
+  await statement(
+    db,
+    "CREATE TABLE IF NOT EXISTS resolutions(order_id TEXT PRIMARY KEY REFERENCES orders(id),action TEXT NOT NULL,reason TEXT NOT NULL,actor TEXT NOT NULL REFERENCES users(id),at TEXT NOT NULL)",
+  ).run();
+  await statement(
+    db,
+    "CREATE TABLE IF NOT EXISTS simulated_payments(request_key TEXT PRIMARY KEY,student_id TEXT NOT NULL REFERENCES users(id),status TEXT NOT NULL,payment_ref TEXT NOT NULL,amount INTEGER NOT NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL)",
+  ).run();
+  const orderCols = new Set(
+    (await all(db, "PRAGMA table_info(orders)")).map((r) => String(r.name)),
+  );
+  for (const col of [
+    "payment_ref TEXT",
+    "refund_ref TEXT",
+    "refund_requested_at TEXT",
+    "stock_restored INTEGER NOT NULL DEFAULT 0",
+    "cancel_stage TEXT",
+  ]) {
+    const name = col.split(" ")[0];
+    if (!orderCols.has(name))
+      await statement(db, `ALTER TABLE orders ADD COLUMN ${col}`).run();
+  }
+  const lineCols = new Set(
+    (await all(db, "PRAGMA table_info(lines)")).map((r) => String(r.name)),
+  );
+  for (const col of [
+    "prep_status INTEGER NOT NULL DEFAULT 0",
+    "preparing_qty INTEGER NOT NULL DEFAULT 0",
+    "prepared_qty INTEGER NOT NULL DEFAULT 0",
+    "packed_qty INTEGER NOT NULL DEFAULT 0",
+  ]) {
+    const name = col.split(" ")[0];
+    if (!lineCols.has(name))
+      await statement(db, `ALTER TABLE lines ADD COLUMN ${col}`).run();
+  }
+  const packetCols = new Set(
+    (await all(db, "PRAGMA table_info(packets)")).map((r) => String(r.name)),
+  );
+  for (const col of [
+    "packed_at TEXT",
+    "packed_by TEXT REFERENCES users(id)",
+  ]) {
+    const name = col.split(" ")[0];
+    if (!packetCols.has(name))
+      await statement(db, `ALTER TABLE packets ADD COLUMN ${col}`).run();
+  }
   if (await one(db, "SELECT id FROM seed_versions WHERE id='campus-v1'"))
     return;
   const rows: Record<string, Row[]> = {};
@@ -1143,7 +1190,7 @@ export async function seed(db: D1Database) {
       ],
     );
   const service = clock().day,
-    timestamp = new Date().toISOString();
+    timestamp = now();
   add("passes", "user_id balance", ["student", 0]);
   for (let d = 3; d >= 0; d--) {
     const date = d ? dayOffset(clock().day, -d) : service;

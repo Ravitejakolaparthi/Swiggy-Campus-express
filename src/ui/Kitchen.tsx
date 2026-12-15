@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ChefHat,
   ClipboardList,
@@ -12,8 +12,23 @@ import {
   TriangleAlert,
 } from "lucide-react";
 import { useCampus } from "./context";
-import { Empty, Modal, Pill, QR, Stat, niceDate } from "./common";
-import { paymentStatusLabel, rupees, type Data } from "../shared";
+import {
+  Empty,
+  Modal,
+  Pill,
+  QR,
+  Stat,
+  niceDate,
+  formatCampusTime,
+  formatTime,
+} from "./common";
+import {
+  campusDay,
+  computePrepPriority,
+  paymentStatusLabel,
+  rupees,
+  type Data,
+} from "../shared";
 export function MenuEditor({ dish, close }: { dish: Data; close: () => void }) {
   const c = useCampus(),
     [v, V] = useState<Data>({
@@ -189,61 +204,165 @@ export function Kitchen() {
     [view, V] = useState("Dish"),
     [verify, Q] = useState(""),
     [day, Y] = useState(c.catalog.today || "active"),
-    [pastDay, PY] = useState("all");
+    [pastDay, PY] = useState("all"),
+    [pastStatus, PS] = useState("all"),
+    [resolving, RV] = useState<Data | null>(null),
+    [resAction, RA] = useState<"complete" | "cancel">("cancel"),
+    [resReason, RR] = useState(""),
+    [partialQty, PQ] = useState(""),
+    [cancelDate, CD] = useState("all"),
+    [cancelRefund, CR] = useState("all"),
+    [cancelIdQ, CIQ] = useState(""),
+    [cancelReasonQ, CRQ] = useState(""),
+    [payFrom, PF] = useState(""),
+    [payTo, PT] = useState("");
   const all: Data[] = c.overview.orders || [];
+  const stats = c.overview.stats || {};
   const mine = c.catalog.menu.filter(
       (m: Data) => m.vendor_id === c.user?.vendor_id,
     ),
     vendor = c.catalog.vendors.find((v: Data) => v.id === c.user?.vendor_id);
   const todayStr = c.catalog.today;
+  const prevTodayRef = useRef(todayStr);
+  useEffect(() => {
+    if (todayStr && todayStr !== prevTodayRef.current) {
+      if (day === prevTodayRef.current || !day) Y(todayStr);
+      prevTodayRef.current = todayStr;
+    }
+  }, [todayStr, day]);
   const isPastDate = day !== "active" && day < todayStr;
-  const today = all.filter(
-      (o) =>
-        new Date(new Date(o.created_at).getTime() + 19800000)
-          .toISOString()
-          .slice(0, 10) === todayStr,
-    ),
+  const needsReviewOrders = all.filter((o) => o.overdue),
     active = all.filter(
       (o) =>
-        (isPastDate ? o.status === 7 || o.status === -1 : o.status >= 0 && o.status < 7) &&
+        (isPastDate
+          ? o.status === 7 || o.status === -1
+          : o.status >= 0 && o.status < 7 && !o.overdue) &&
         (slot === "all" || o.slot_id === slot) &&
         (building === "all" || o.building_id === building) &&
         (day === "active" || o.service_date === day),
     ),
-    pickupReady = all.filter((o) => o.status === 2),
-    pickedUp = all.filter((o) => o.status >= 3 && o.status < 7),
+    pickupReady = all.filter((o) => o.status === 2 && !o.overdue),
+    pickedUp = all.filter((o) => o.status >= 3 && o.status < 7 && !o.overdue),
     pastOrders = all.filter(
       (o) =>
-        (o.status === 7 || o.status === -1 || o.service_date < todayStr) &&
-        (pastDay === "all" || o.service_date === pastDay),
+        (o.status === 7 || o.status === -1) &&
+        (pastDay === "all" || o.service_date === pastDay) &&
+        (pastStatus === "all" ||
+          (pastStatus === "completed" ? o.status === 7 : o.status === -1)),
+    ),
+    cancelledOrders = all.filter(
+      (o) =>
+        o.status === -1 &&
+        (cancelDate === "all" ||
+          o.service_date === cancelDate ||
+          campusDay(o.cancelled_at || o.updated_at) === cancelDate) &&
+        (cancelRefund === "all" || o.payment_status === cancelRefund) &&
+        (!cancelIdQ.trim() ||
+          o.id.toLowerCase().includes(cancelIdQ.trim().toLowerCase())) &&
+        (!cancelReasonQ.trim() ||
+          (o.cancel_reason || "")
+            .toLowerCase()
+            .includes(cancelReasonQ.trim().toLowerCase())),
     );
-  const activeUpcoming = all.filter((o) => o.status >= 0 && o.status < 7).length;
+  const payFiltered = all.filter((o) => {
+    const d = o.service_date;
+    return (!payFrom || d >= payFrom) && (!payTo || d <= payTo);
+  });
+  const paySummary = {
+    totalOrderValue: payFiltered.reduce((a, o) => a + Number(o.total || 0), 0),
+    completedSales: payFiltered
+      .filter((o) => o.status === 7)
+      .reduce((a, o) => a + Number(o.total || 0), 0),
+    campusPassPayments: payFiltered
+      .filter((o) => o.status >= 0 && o.payment_method !== "online")
+      .reduce((a, o) => a + Number(o.total || 0), 0),
+    onlinePayments: payFiltered
+      .filter((o) => o.status >= 0 && o.payment_method === "online")
+      .reduce((a, o) => a + Number(o.total || 0), 0),
+    cancelledOrderValue: payFiltered
+      .filter((o) => o.status === -1)
+      .reduce((a, o) => a + Number(o.total || 0), 0),
+    pendingRefunds: payFiltered
+      .filter(
+        (o) =>
+          o.status === -1 &&
+          ["refund_pending", "refund_requested", "refund_failed"].includes(
+            String(o.payment_status),
+          ),
+      )
+      .reduce((a, o) => a + Number(o.total || 0), 0),
+    completedRefunds: payFiltered
+      .filter((o) => o.status === -1 && o.payment_status === "refunded")
+      .reduce((a, o) => a + Number(o.total || 0), 0),
+    estimatedPayable: payFiltered
+      .filter((o) => o.status === 7)
+      .reduce((a, o) => a + Number(o.total || 0), 0),
+  };
+  const activeUpcoming = all.filter(
+    (o) => o.status >= 0 && o.status < 7 && !o.overdue,
+  ).length;
   const totals: Record<string, Data> = {};
-  for (const o of active)
+  for (const o of active) {
+    const prio = o.priority || computePrepPriority(o);
     for (const l of o.lines) {
+      const qty = Number(l.qty);
+      const preparing = Number(l.preparing_qty || 0);
+      const prepared = Number(l.prepared_qty || 0);
+      const packed = Number(l.packed_qty || 0);
+      const pending = Math.max(0, qty - preparing - prepared - packed);
       const d = (totals[l.menu_id] ??= {
+        id: l.menu_id,
         name: l.name,
         count: 0,
+        orderCount: 0,
         fresh: 0,
         preparing: 0,
+        prepared: 0,
+        packed: 0,
         ready: 0,
         buildings: {},
+        slots: {},
+        notes: [],
+        rank: 99,
+        urgency: "On time",
+        deadlineMin: prio.deadlineMin,
         rows: [],
       });
-      d.count += l.qty;
-      if (o.status === 0) d.fresh += l.qty;
-      else if (o.status === 1) d.preparing += l.qty;
-      else d.ready += l.qty;
-      d.buildings[o.building] = (d.buildings[o.building] || 0) + l.qty;
-      d.rows.push({ ...o, line: l });
+      d.count += qty;
+      d.orderCount += 1;
+      d.fresh += pending;
+      d.preparing += preparing;
+      d.prepared += prepared;
+      d.packed += packed;
+      d.ready += packed;
+      d.buildings[o.building] = (d.buildings[o.building] || 0) + qty;
+      d.slots[o.slot] = (d.slots[o.slot] || 0) + qty;
+      if (o.note) d.notes.push({ id: o.id, note: o.note });
+      if (prio.rank < d.rank) {
+        d.rank = prio.rank;
+        d.urgency = prio.urgency;
+        d.deadlineMin = prio.deadlineMin;
+      }
+      d.rows.push({
+        ...o,
+        priority: prio,
+        line: { ...l, pending, preparing, prepared, packed },
+      });
     }
+  }
   const sortedTotals = Object.entries(totals).sort(
     ([, a], [, b]) =>
-      b.fresh - a.fresh || b.preparing - a.preparing || b.count - a.count,
+      a.rank - b.rank ||
+      b.fresh - a.fresh ||
+      b.preparing - a.preparing ||
+      b.count - a.count,
   );
   const totalFresh = sortedTotals.reduce((n, [, d]) => n + d.fresh, 0);
   const lowStock = mine.filter((m: Data) => m.enabled && m.stock < 5).length;
   const detail = selected ? totals[selected] : null;
+  const activeLabels = labels
+    ? all.find((o) => o.id === labels.id) || labels
+    : null;
   const confirmed = c.overview.dishes || [];
   const menuBlank = {
     name: "",
@@ -268,30 +387,23 @@ export function Kitchen() {
         packets.
       </p>
       <div className="stats">
-        <Stat label="Orders placed today" value={today.length} />
+        <Stat label="Orders placed today" value={stats.placedToday ?? 0} />
+        <Stat label="Confirmed today" value={stats.confirmedToday ?? 0} />
+        <Stat label="Preparing today" value={stats.preparingToday ?? 0} />
         <Stat
-          label="Confirmed today"
-          value={today.filter((o) => o.status === 0).length}
-        />
-        <Stat
-          label="Preparing today"
-          value={today.filter((o) => o.status === 1).length}
-        />
-        <Stat
-          label="Ready today"
-          value={today.filter((o) => o.status === 2).length}
+          label="Ready for pickup today"
+          value={stats.readyToday ?? 0}
         />
         <Stat
           label="Estimated revenue today"
-          value={rupees(
-            today.filter((o) => o.status >= 0).reduce((a, o) => a + o.total, 0),
-          )}
+          value={rupees(stats.estimatedRevenueToday ?? 0)}
         />
       </div>
       <p className="substats">
-        {today.filter((o) => o.status >= 3 && o.status < 7).length} picked up by
-        delivery · {today.filter((o) => o.status === 7).length} completed today ·{" "}
-        {today.filter((o) => o.status === -1).length} cancelled today ·{" "}
+        {stats.pickedUpToday ?? 0} picked up by delivery ·{" "}
+        {stats.completedToday ?? 0} completed today ·{" "}
+        {stats.cancelledToday ?? 0} cancelled today ·{" "}
+        {stats.needsReview ?? needsReviewOrders.length} needs review ·{" "}
         {mine.filter((m: Data) => m.enabled && m.stock > 0).length} available
         menu items
       </p>
@@ -299,6 +411,9 @@ export function Kitchen() {
         {[
           "Preparation",
           "Pickup & handoff",
+          "Needs review",
+          "Cancelled orders",
+          "Payments",
           "Past orders",
           "Menu management",
           "Canteen assistant",
@@ -311,12 +426,16 @@ export function Kitchen() {
             {k === "Menu management" && lowStock > 0
               ? `Menu management (${lowStock} low)`
               : k === "Preparation" && totalFresh > 0
-                ? `Preparation (${totalFresh} new)`
+                ? `Preparation (${totalFresh} meals)`
                 : k === "Pickup & handoff"
                   ? `Pickup & handoff (${pickupReady.length} ready)`
-                  : k === "Past orders"
-                    ? `Past orders (${pastOrders.length})`
-                    : k}
+                  : k === "Needs review"
+                    ? `Needs review (${needsReviewOrders.length})`
+                    : k === "Cancelled orders"
+                      ? `Cancelled (${all.filter((o) => o.status === -1).length})`
+                      : k === "Past orders"
+                        ? `Past orders (${pastOrders.length})`
+                        : k}
           </button>
         ))}
       </div>
@@ -398,39 +517,54 @@ export function Kitchen() {
           {view === "Dish" ? (
             <div className="three-grid">
               {sortedTotals.map(([id, d]) => {
-                const toPrepare = d.fresh + d.preparing;
+                const toPrepare = d.fresh + d.preparing + d.prepared;
+                const urgClass =
+                  d.urgency === "Delayed"
+                    ? "red"
+                    : d.urgency === "Urgent"
+                      ? "orange"
+                      : d.urgency === "Due soon"
+                        ? "wait"
+                        : "ok";
                 return (
-                  <button key={id} className="prep-card" onClick={() => D(id)}>
+                  <button
+                    key={id}
+                    className="prep-card"
+                    onClick={() => {
+                      D(id);
+                      PQ("");
+                    }}
+                  >
                     <div className="between">
                       <ChefHat size={21} />
-                      <span
-                        className={
-                          d.fresh > 0 ? "pill wait" : toPrepare > 0 ? "pill" : "pill ok"
-                        }
-                      >
-                        {d.fresh > 0
-                          ? `${d.fresh} new ${d.fresh === 1 ? "order" : "orders"}`
-                          : d.preparing > 0
-                            ? `${d.preparing} preparing`
-                            : "All ready ✓"}
+                      <span className={"pill " + urgClass}>
+                        {d.urgency} · {formatTime(d.deadlineMin)}
                       </span>
                     </div>
                     <strong>{toPrepare > 0 ? toPrepare : d.count}</strong>
                     <h3>{d.name}</h3>
                     <small>
                       {[
-                        d.fresh > 0 ? `${d.fresh} new` : "",
+                        d.fresh > 0 ? `${d.fresh} pending` : "",
                         d.preparing > 0 ? `${d.preparing} preparing` : "",
-                        d.ready > 0 ? `${d.ready} ready` : "",
+                        d.prepared > 0 ? `${d.prepared} prepared` : "",
+                        d.packed > 0 ? `${d.packed} packed` : "",
                       ]
                         .filter(Boolean)
                         .join(" · ")}{" "}
-                      · Total {d.count}
+                      · {d.count} total · {d.orderCount}{" "}
+                      {d.orderCount === 1 ? "order" : "orders"}
                     </small>
                     <small>
                       {Object.entries(d.buildings)
                         .map(([k, v]) => k + " · " + v)
                         .join("  /  ")}
+                    </small>
+                    <small>
+                      Slots: {Object.keys(d.slots).join(", ")}
+                      {d.notes.length > 0
+                        ? ` · ⚠ ${d.notes.length} special ${d.notes.length === 1 ? "note" : "notes"}`
+                        : ""}
                     </small>
                   </button>
                 );
@@ -541,14 +675,33 @@ export function Kitchen() {
                     </p>
                     <small>
                       {o.building} · {o.point} · {niceDate(o.service_date)} ·{" "}
-                      {o.slot} · Placed{" "}
-                      {new Date(o.created_at).toLocaleTimeString("en-IN", {
-                        hour: "2-digit",
-                        minute: "2-digit",
-                        timeZone: "Asia/Kolkata",
-                      })}
+                      {o.slot} (Deadline {formatTime(o.start_min)} ·{" "}
+                      {(o.priority || computePrepPriority(o)).urgency}) ·{" "}
+                      {o.packets.filter((pk: Data) => pk.packed_at).length} of{" "}
+                      {o.packets.length} packets packed · Placed{" "}
+                      {formatCampusTime(o.created_at)}
                     </small>
-                    {o.note && <p>Food request · {o.note}</p>}
+                    <small>
+                      Items:{" "}
+                      {o.lines
+                        .map((l: Data) => {
+                          const st =
+                            Number(l.packed_qty || 0) >= Number(l.qty)
+                              ? "Packed"
+                              : Number(l.prepared_qty || 0) > 0
+                                ? "Prepared"
+                                : Number(l.preparing_qty || 0) > 0
+                                  ? "Preparing"
+                                  : "Pending";
+                          return `${l.qty}× ${l.name} (${st})`;
+                        })
+                        .join(" · ")}
+                    </small>
+                    {o.note && (
+                      <p>
+                        <strong>Special request:</strong> {o.note}
+                      </p>
+                    )}
                     <div className="actions">
                       {o.status < 2 && (
                         <button
@@ -708,29 +861,100 @@ export function Kitchen() {
           </div>
         </>
       )}
-      {tab === "Past orders" && (
+      {tab === "Needs review" && (
         <>
           <div className="section-head">
             <div>
-              <h2>Past orders</h2>
+              <h2>Needs review (previous-day unfinished orders)</h2>
               <p>
-                Completed and cancelled orders across previous and current
-                service dates.
+                Overdue orders from previous service dates cannot be prepared
+                today. Review payment details and resolve each order with a
+                recorded reason.
               </p>
             </div>
+          </div>
+          <div className="panel">
+            {!needsReviewOrders.length ? (
+              <Empty>No previous-day unfinished orders need review.</Empty>
+            ) : (
+              needsReviewOrders.map((o) => (
+                <div className="packet-row" key={o.id}>
+                  <div className="between">
+                    <b className="ref">{o.id}</b>
+                    <Pill n={o.status} />
+                  </div>
+                  <p>
+                    {o.lines.map((l: Data) => l.qty + " × " + l.name).join(", ")}{" "}
+                    · {rupees(o.total)} (
+                    {o.payment_method === "online" ? "Online" : "Campus Pass"} ·{" "}
+                    {paymentStatusLabel(o.payment_status)})
+                  </p>
+                  <small>
+                    {o.building} · {o.point} · Service{" "}
+                    {niceDate(o.service_date)} · {o.slot} · Placed{" "}
+                    {niceDate(campusDay(o.created_at))}{" "}
+                    {formatCampusTime(o.created_at)}
+                  </small>
+                  {o.status >= 3 && (
+                    <small>
+                      Already collected by delivery partner — traceable until
+                      resolved.
+                    </small>
+                  )}
+                  <div className="actions">
+                    <button
+                      className="btn primary small"
+                      onClick={() => {
+                        RV(o);
+                        RA(o.status >= 3 ? "complete" : "cancel");
+                        RR("");
+                      }}
+                    >
+                      Resolve order
+                    </button>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </>
+      )}
+      {tab === "Cancelled orders" && (
+        <>
+          <div className="section-head">
+            <div>
+              <h2>Cancelled orders & refunds</h2>
+              <p>
+                Track cancelled quantities, stock restoration, cancellation
+                reasons, and refund status.
+              </p>
+            </div>
+          </div>
+          <div className="filter-panel compact">
             <label>
-              Filter by date
-              <select value={pastDay} onChange={(e) => PY(e.target.value)}>
+              Order ID
+              <input
+                value={cancelIdQ}
+                onChange={(e) => CIQ(e.target.value)}
+                placeholder="Search CE-..."
+              />
+            </label>
+            <label>
+              Reason
+              <input
+                value={cancelReasonQ}
+                onChange={(e) => CRQ(e.target.value)}
+                placeholder="Search reason..."
+              />
+            </label>
+            <label>
+              Date
+              <select value={cancelDate} onChange={(e) => CD(e.target.value)}>
                 <option value="all">All dates</option>
                 {[
                   ...new Set(
                     all
-                      .filter(
-                        (o) =>
-                          o.status === 7 ||
-                          o.status === -1 ||
-                          o.service_date < todayStr,
-                      )
+                      .filter((o) => o.status === -1)
                       .map((o) => o.service_date),
                   ),
                 ]
@@ -743,6 +967,258 @@ export function Kitchen() {
                   ))}
               </select>
             </label>
+            <label>
+              Refund status
+              <select
+                value={cancelRefund}
+                onChange={(e) => CR(e.target.value)}
+              >
+                <option value="all">All statuses</option>
+                <option value="refunded">Refunded</option>
+                <option value="refund_pending">Refund pending</option>
+                <option value="refund_failed">Refund failed</option>
+              </select>
+            </label>
+          </div>
+          <div className="panel">
+            {!cancelledOrders.length ? (
+              <Empty>No cancelled orders match these filters.</Empty>
+            ) : (
+              cancelledOrders.map((o) => (
+                <div className="packet-row" key={o.id}>
+                  <div className="between">
+                    <b className="ref">{o.id}</b>
+                    <Pill n={o.status} />
+                  </div>
+                  <p>
+                    {o.lines
+                      .map((l: Data) => l.qty + " × " + l.name)
+                      .join(", ")}{" "}
+                    · {rupees(o.total)} (
+                    {o.payment_method === "online"
+                      ? "Online (Simulated)"
+                      : "Campus Pass"}{" "}
+                    · {paymentStatusLabel(o.payment_status)})
+                  </p>
+                  <small>
+                    Cancelled by: <strong>{o.cancelled_by || "system"}</strong>{" "}
+                    · Reason: {o.cancel_reason || "Cancelled"} · Stock
+                    restored: <strong>{o.stock_restored ? "Yes" : "No"}</strong>{" "}
+                    · Stage: {o.cancel_stage || "Order Confirmed"}
+                  </small>
+                  <small>
+                    Refund ref: {o.refund_ref || o.id} · Date & time:{" "}
+                    {o.cancelled_at
+                      ? `${niceDate(campusDay(o.cancelled_at))} ${formatCampusTime(o.cancelled_at)}`
+                      : niceDate(o.service_date)}
+                    {o.payment_status === "refunded" && o.refund_at
+                      ? ` · Completed ${formatCampusTime(o.refund_at)}`
+                      : ""}
+                  </small>
+                  {o.payment_method === "online" &&
+                    ["refund_pending", "refund_requested", "refund_failed"].includes(
+                      o.payment_status,
+                    ) && (
+                      <div className="actions">
+                        <button
+                          className="btn primary small"
+                          disabled={c.busy}
+                          onClick={() =>
+                            c.act(
+                              "canteen/refund-step",
+                              { order: o.id, status: "refunded" },
+                              `Simulated online refund completed for ${o.id}.`,
+                            )
+                          }
+                        >
+                          Complete simulated refund
+                        </button>
+                        {o.payment_status !== "refund_failed" && (
+                          <button
+                            className="btn outline small danger"
+                            disabled={c.busy}
+                            onClick={() =>
+                              c.act(
+                                "canteen/refund-step",
+                                { order: o.id, status: "refund_failed" },
+                                `Marked simulated refund failed for ${o.id}.`,
+                              )
+                            }
+                          >
+                            Simulate refund failure
+                          </button>
+                        )}
+                      </div>
+                    )}
+                </div>
+              ))
+            )}
+          </div>
+        </>
+      )}
+      {tab === "Payments" && (
+        <>
+          <div className="section-head">
+            <div>
+              <h2>Canteen payments & settlement</h2>
+              <p>
+                Financial summary for {vendor.name} only (configured 100%
+                pass-through prototype settlement; no commission deducted).
+              </p>
+            </div>
+            <button
+              className="btn outline small"
+              onClick={() => {
+                const header =
+                  "OrderID,ServiceDate,Slot,Status,PaymentMethod,PaymentStatus,Total,RefundRef,CancelledAt\n";
+                const rows = payFiltered
+                  .map((o) =>
+                    [
+                      o.id,
+                      o.service_date,
+                      `"${o.slot}"`,
+                      o.status,
+                      o.payment_method,
+                      o.payment_status,
+                      o.total,
+                      o.refund_ref || "",
+                      o.cancelled_at || "",
+                    ].join(","),
+                  )
+                  .join("\n");
+                const blob = new Blob([header + rows], {
+                  type: "text/csv;charset=utf-8",
+                });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement("a");
+                a.href = url;
+                a.download = `${vendor.id}-payments-${payFrom || "all"}-${payTo || "all"}.csv`;
+                a.click();
+                URL.revokeObjectURL(url);
+              }}
+            >
+              Download CSV ({payFiltered.length})
+            </button>
+          </div>
+          <div className="filter-panel compact">
+            <label>
+              From date
+              <input
+                type="date"
+                value={payFrom}
+                onChange={(e) => PF(e.target.value)}
+              />
+            </label>
+            <label>
+              To date
+              <input
+                type="date"
+                value={payTo}
+                onChange={(e) => PT(e.target.value)}
+              />
+            </label>
+            <div className="actions">
+              <button
+                type="button"
+                className="btn outline small"
+                onClick={() => {
+                  PF(todayStr);
+                  PT(todayStr);
+                }}
+              >
+                Today only
+              </button>
+              <button
+                type="button"
+                className="btn outline small"
+                onClick={() => {
+                  PF("");
+                  PT("");
+                }}
+              >
+                All dates
+              </button>
+            </div>
+          </div>
+          <div className="stats">
+            <Stat
+              label="Total order value"
+              value={rupees(paySummary.totalOrderValue)}
+            />
+            <Stat
+              label="Completed sales"
+              value={rupees(paySummary.completedSales)}
+            />
+            <Stat
+              label="Campus Pass payments"
+              value={rupees(paySummary.campusPassPayments)}
+            />
+            <Stat
+              label="Online payments"
+              value={rupees(paySummary.onlinePayments)}
+            />
+            <Stat
+              label="Cancelled order value"
+              value={rupees(paySummary.cancelledOrderValue)}
+            />
+            <Stat
+              label="Pending refunds"
+              value={rupees(paySummary.pendingRefunds)}
+            />
+            <Stat
+              label="Completed refunds"
+              value={rupees(paySummary.completedRefunds)}
+            />
+            <Stat
+              label="Estimated payable to canteen"
+              value={rupees(paySummary.estimatedPayable)}
+            />
+          </div>
+        </>
+      )}
+      {tab === "Past orders" && (
+        <>
+          <div className="section-head">
+            <div>
+              <h2>Past orders</h2>
+              <p>
+                Completed and cancelled orders across previous and current
+                service dates.
+              </p>
+            </div>
+            <div className="actions">
+              <label>
+                Status
+                <select
+                  value={pastStatus}
+                  onChange={(e) => PS(e.target.value)}
+                >
+                  <option value="all">Completed & cancelled</option>
+                  <option value="completed">Completed only</option>
+                  <option value="cancelled">Cancelled only</option>
+                </select>
+              </label>
+              <label>
+                Filter by date
+                <select value={pastDay} onChange={(e) => PY(e.target.value)}>
+                  <option value="all">All dates</option>
+                  {[
+                    ...new Set(
+                      all
+                        .filter((o) => o.status === 7 || o.status === -1)
+                        .map((o) => o.service_date),
+                    ),
+                  ]
+                    .sort()
+                    .reverse()
+                    .map((v) => (
+                      <option key={v} value={v}>
+                        {niceDate(v)} ({v})
+                      </option>
+                    ))}
+                </select>
+              </label>
+            </div>
           </div>
           <div className="panel">
             {!pastOrders.length ? (
@@ -761,13 +1237,16 @@ export function Kitchen() {
                     {paymentStatusLabel(o.payment_status)})
                   </p>
                   <small>
-                    {o.building} · {o.point} · {niceDate(o.service_date)} ·{" "}
-                    {o.slot} ·{" "}
-                    {new Date(o.created_at).toLocaleTimeString("en-IN", {
-                      hour: "2-digit",
-                      minute: "2-digit",
-                      timeZone: "Asia/Kolkata",
-                    })}
+                    {o.building} · {o.point} · Service{" "}
+                    {niceDate(o.service_date)} · {o.slot} · Placed{" "}
+                    {niceDate(campusDay(o.created_at))}{" "}
+                    {formatCampusTime(o.created_at)}
+                    {o.handover_at
+                      ? ` · Handed over ${niceDate(campusDay(o.handover_at))} ${formatCampusTime(o.handover_at)}`
+                      : ""}
+                    {o.cancelled_at
+                      ? ` · Cancelled ${niceDate(campusDay(o.cancelled_at))} ${formatCampusTime(o.cancelled_at)}`
+                      : ""}
                   </small>
                 </div>
               ))
@@ -869,7 +1348,10 @@ export function Kitchen() {
                     .map(([k, v]) => k + " × " + v)
                     .join(" · ")}
                 </span>
-                <strong>{d.quantity} meals</strong>
+                <strong>
+                  {d.orderCount ?? d.orders?.length ?? 0} orders · {d.quantity}{" "}
+                  meals
+                </strong>
               </div>
             ))}
             {!confirmed.length && <p>No active orders.</p>}
@@ -959,35 +1441,97 @@ export function Kitchen() {
       {detail && (
         <Modal
           wide
-          title={"Prepare " + detail.count + " " + detail.name + " meals"}
+          title={`${detail.name} — ${detail.count} meals (${detail.orderCount} ${detail.orderCount === 1 ? "order" : "orders"})`}
           close={() => D(null)}
         >
+          <p>
+            <strong>Priority:</strong> {detail.urgency} · Deadline{" "}
+            {formatTime(detail.deadlineMin)} · <strong>Ordered:</strong>{" "}
+            {detail.count} · <strong>Remaining:</strong> {detail.fresh} ·{" "}
+            <strong>Preparing:</strong> {detail.preparing} ·{" "}
+            <strong>Prepared:</strong> {detail.prepared} ·{" "}
+            <strong>Packed:</strong> {detail.packed}
+          </p>
+          <small>
+            Buildings:{" "}
+            {Object.entries(detail.buildings)
+              .map(([k, v]) => `${k} (${v})`)
+              .join(", ")}{" "}
+            · Slots:{" "}
+            {Object.entries(detail.slots)
+              .map(([k, v]) => `${k} (${v})`)
+              .join(", ")}
+          </small>
+          {detail.notes.length > 0 && (
+            <div className="notice">
+              <TriangleAlert size={16} />
+              <span>
+                <strong>Special instructions ({detail.notes.length}):</strong>{" "}
+                {detail.notes
+                  .map((n: Data) => `${n.id}: ${n.note}`)
+                  .join(" · ")}
+              </span>
+            </div>
+          )}
           {(() => {
-            const confirmedIds = detail.rows
-              .filter((o: Data) => o.status === 0)
+            const openOrderIds = detail.rows
+              .filter((o: Data) => o.line.packed < o.line.qty && o.status < 2)
               .map((o: Data) => o.id);
-            const preparingIds = detail.rows
-              .filter((o: Data) => o.status === 1)
-              .map((o: Data) => o.id);
-            const pendingIds = detail.rows
-              .filter((o: Data) => o.status < 2)
-              .map((o: Data) => o.id);
-            if (!pendingIds.length) return null;
+            if (!openOrderIds.length) return null;
+            const qtyParam =
+              partialQty && Number(partialQty) > 0
+                ? Number(partialQty)
+                : undefined;
+            const dishPayload = (action: "start" | "prepare" | "pack") => ({
+              menuId: detail.id,
+              action,
+              orders: openOrderIds,
+              slot: slot === "all" ? undefined : slot,
+              date: day === "active" ? undefined : day,
+              qty: qtyParam,
+            });
             return (
               <div className="actions">
-                {confirmedIds.length > 0 && (
+                <label>
+                  Qty (optional)
+                  <input
+                    type="number"
+                    min={1}
+                    max={detail.count}
+                    placeholder="All"
+                    value={partialQty}
+                    onChange={(e) => PQ(e.target.value)}
+                    style={{ width: "84px" }}
+                  />
+                </label>
+                {detail.fresh > 0 && (
                   <button
                     className="btn outline small"
                     disabled={c.busy}
                     onClick={() =>
                       c.act(
-                        "canteen/batch",
-                        { orders: confirmedIds, target: 1 },
-                        `Started preparing ${confirmedIds.length} orders.`,
+                        "canteen/dish-step",
+                        dishPayload("start"),
+                        `Started preparing ${detail.name}.`,
                       )
                     }
                   >
-                    Start preparing all ({confirmedIds.length})
+                    Start preparing ({qtyParam || detail.fresh})
+                  </button>
+                )}
+                {detail.fresh + detail.preparing > 0 && (
+                  <button
+                    className="btn outline small"
+                    disabled={c.busy}
+                    onClick={() =>
+                      c.act(
+                        "canteen/dish-step",
+                        dishPayload("prepare"),
+                        `Marked ${detail.name} prepared.`,
+                      )
+                    }
+                  >
+                    Mark prepared ({qtyParam || detail.fresh + detail.preparing})
                   </button>
                 )}
                 <button
@@ -995,101 +1539,158 @@ export function Kitchen() {
                   disabled={c.busy}
                   onClick={() =>
                     c.act(
-                      "canteen/batch",
-                      { orders: pendingIds, target: 2 },
-                      `Marked all ${pendingIds.length} orders ready for pickup.`,
+                      "canteen/dish-step",
+                      dishPayload("pack"),
+                      `Packed ${detail.name} portions.`,
                     )
                   }
                 >
-                  {preparingIds.length === pendingIds.length
-                    ? `Mark all ready for pickup (${pendingIds.length})`
-                    : `All prepared & ready for pickup (${pendingIds.length})`}
+                  Pack portions (
+                  {qtyParam || detail.fresh + detail.preparing + detail.prepared}
+                  )
                 </button>
               </div>
             );
           })()}
-          {detail.rows.map((o: Data) => (
-            <div className="packet-row" key={o.id}>
-              <div className="between">
-                <b className="ref">{o.id}</b>
-                <Pill n={o.status} />
-              </div>
-              <p>
-                {o.line.qty} × {o.line.name} · {o.line.prep} min · Ref{" "}
-                {o.reference} ·{" "}
-                {o.payment_method === "online" ? "Online" : "Campus Pass"}
-              </p>
-              <small>
-                {o.building} · {o.point} · {niceDate(o.service_date)} · {o.slot}{" "}
-                ·{" "}
-                {new Date(o.created_at).toLocaleTimeString("en-IN", {
-                  hour: "2-digit",
-                  minute: "2-digit",
-                  timeZone: "Asia/Kolkata",
-                })}
-              </small>
-              {o.note && <p>Food request · {o.note}</p>}
-              <div className="actions">
-                {o.status < 2 && (
-                  <button
-                    className="btn primary small"
-                    disabled={c.busy}
-                    onClick={() =>
-                      c.act(
-                        "canteen/step",
-                        { order: o.id, from: o.status },
-                        "Order status updated.",
-                      )
-                    }
-                  >
-                    {o.status === 0
-                      ? "Start preparing"
-                      : "Mark ready for pickup"}
-                  </button>
+          {detail.rows.map((o: Data) => {
+            const linePacked = o.line.packed >= o.line.qty;
+            const totalPackets = o.packets.length;
+            const packedPackets = o.packets.filter(
+              (pk: Data) => pk.packed_at,
+            ).length;
+            return (
+              <div className="packet-row" key={o.id}>
+                <div className="between">
+                  <b className="ref">{o.id}</b>
+                  <Pill n={o.status} />
+                </div>
+                <p>
+                  {o.line.qty} × {o.line.name} · {o.line.prep} min ·{" "}
+                  {o.line.packed} packed, {o.line.prepared} prepared,{" "}
+                  {o.line.preparing} preparing, {o.line.pending} pending ·{" "}
+                  {o.priority.urgency} ({formatTime(o.priority.deadlineMin)})
+                </p>
+                <small>
+                  {o.building} · {o.point} · {niceDate(o.service_date)} ·{" "}
+                  {o.slot} · {packedPackets} of {totalPackets} packets packed ·
+                  Placed {formatCampusTime(o.created_at)}
+                </small>
+                {o.note && (
+                  <p>
+                    <strong>Special request:</strong> {o.note}
+                  </p>
                 )}
-                {o.status === 0 && (
+                <div className="actions">
+                  {!linePacked && o.status < 2 && (
+                    <button
+                      className="btn primary small"
+                      disabled={c.busy}
+                      onClick={() =>
+                        c.act(
+                          "canteen/dish-step",
+                          {
+                            menuId: detail.id,
+                            action: "pack",
+                            orders: [o.id],
+                          },
+                          `Packed ${detail.name} for ${o.id}.`,
+                        )
+                      }
+                    >
+                      Pack {o.line.name}
+                    </button>
+                  )}
                   <button
-                    className="btn outline small danger"
-                    disabled={c.busy}
-                    onClick={() =>
-                      c.act(
-                        "canteen/reject",
-                        { order: o.id },
-                        "Order rejected and refunded.",
-                      )
-                    }
+                    className="btn outline small"
+                    onClick={() => {
+                      L(o);
+                      Q("");
+                    }}
                   >
-                    Reject & refund
+                    Packing checklist & labels ({packedPackets}/{totalPackets})
                   </button>
-                )}
-                <button
-                  className="btn outline small"
-                  onClick={() => {
-                    L(o);
-                    Q("");
-                  }}
-                >
-                  Packet labels & handoff
-                </button>
+                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </Modal>
       )}
-      {labels && (
-        <Modal title="Individual packet labels" close={() => L(null)}>
-          {labels.packets.map((p: Data) => (
+      {activeLabels && (
+        <Modal
+          wide
+          title={`Packing checklist & labels · ${activeLabels.id}`}
+          close={() => L(null)}
+        >
+          <p>
+            <strong>
+              {activeLabels.packets.filter((pk: Data) => pk.packed_at).length}{" "}
+              of {activeLabels.packets.length} packets packed
+            </strong>{" "}
+            · {activeLabels.building} ({activeLabels.point}) ·{" "}
+            {activeLabels.slot} · {niceDate(activeLabels.service_date)}
+          </p>
+          {activeLabels.note && (
+            <div className="notice">
+              <TriangleAlert size={16} />
+              <span>
+                <strong>Special request:</strong> {activeLabels.note}
+              </span>
+            </div>
+          )}
+          {activeLabels.status < 2 &&
+            activeLabels.packets.some((pk: Data) => !pk.packed_at) && (
+              <div className="actions">
+                <button
+                  className="btn primary small"
+                  disabled={c.busy}
+                  onClick={() =>
+                    c.act(
+                      "canteen/pack-packet",
+                      { order: activeLabels.id, packAll: true },
+                      `All packets packed for ${activeLabels.id}.`,
+                    )
+                  }
+                >
+                  Pack all remaining packets
+                </button>
+              </div>
+            )}
+          {activeLabels.packets.map((p: Data) => (
             <div className="qr-panel packet-label" key={p.code}>
               <QR value={p.code} />
               <div>
                 <b>
-                  {p.name} · {labels.building}
+                  {p.name} · {activeLabels.building} ({activeLabels.point})
                 </b>
                 <span className="ref">{p.code}</span>
                 <small>
-                  {labels.point} · {labels.slot} ·{" "}
-                  {niceDate(labels.service_date)}
+                  Order {activeLabels.id} · {activeLabels.slot} ·{" "}
+                  {niceDate(activeLabels.service_date)}
                 </small>
+                {activeLabels.note && (
+                  <small>
+                    <strong>Special request:</strong> {activeLabels.note}
+                  </small>
+                )}
+                {p.packed_at ? (
+                  <span className="pill ok">
+                    Packed {formatCampusTime(p.packed_at)}
+                  </span>
+                ) : activeLabels.status < 2 ? (
+                  <button
+                    className="btn outline small"
+                    disabled={c.busy}
+                    onClick={() =>
+                      c.act(
+                        "canteen/pack-packet",
+                        { order: activeLabels.id, code: p.code },
+                        `Packet ${p.code} packed.`,
+                      )
+                    }
+                  >
+                    Mark packet packed
+                  </button>
+                ) : null}
               </div>
             </div>
           ))}
@@ -1097,14 +1698,14 @@ export function Kitchen() {
             <Printer size={16} />
             Print labels
           </button>
-          {labels.status === 2 && (
+          {activeLabels.status === 2 && (
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
                 if (
                   await c.act(
                     "canteen/packet",
-                    { order: labels.id, code: verify },
+                    { order: activeLabels.id, code: verify },
                     "Packet handoff recorded.",
                   )
                 ) {
@@ -1129,6 +1730,62 @@ export function Kitchen() {
         </Modal>
       )}
       {edit && <MenuEditor dish={edit} close={() => M(null)} />}
+      {resolving && (
+        <Modal title={`Resolve overdue order ${resolving.id}`} close={() => RV(null)}>
+          <p>
+            Service date: {niceDate(resolving.service_date)} · {resolving.slot} ·{" "}
+            {rupees(resolving.total)} (
+            {resolving.payment_method === "online" ? "Online" : "Campus Pass"} ·{" "}
+            {paymentStatusLabel(resolving.payment_status)})
+          </p>
+          <label>
+            Resolution action
+            <select
+              value={resAction}
+              onChange={(e) =>
+                RA(e.target.value === "complete" ? "complete" : "cancel")
+              }
+            >
+              <option value="cancel">
+                Cancel & refund (restores stock / processes refund)
+              </option>
+              <option value="complete">
+                Mark completed (confirmed handoff)
+              </option>
+            </select>
+          </label>
+          <label>
+            Recorded reason (minimum 5 characters)
+            <textarea
+              value={resReason}
+              onChange={(e) => RR(e.target.value)}
+              placeholder="Explain how this previous-day order was resolved..."
+            />
+          </label>
+          <button
+            className="btn primary"
+            disabled={c.busy || resReason.trim().length < 5}
+            onClick={async () => {
+              if (
+                await c.act(
+                  "canteen/resolve",
+                  {
+                    order: resolving.id,
+                    action: resAction,
+                    reason: resReason.trim(),
+                  },
+                  `Order ${resolving.id} resolved.`,
+                )
+              ) {
+                RV(null);
+                RR("");
+              }
+            }}
+          >
+            Confirm resolution
+          </button>
+        </Modal>
+      )}
     </div>
   );
 }

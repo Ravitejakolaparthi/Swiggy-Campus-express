@@ -26,6 +26,8 @@ import {
   Pill,
   QR,
   formatTime,
+  formatCampusDate,
+  formatCampusTime,
   niceDate,
   MealCard,
   Stat,
@@ -193,10 +195,10 @@ export function Pass() {
         <div className="panel">
           {!claimed ? (
             <>
-              <span className="eyebrow">STEP 1 · BUY FIRST STUDENT PASS</span>
+              <span className="eyebrow">STEP 1 · BUY FIRST CAMPUS PASS</span>
               <h3>Pay ₹1,000, get ₹1,200 balance</h3>
               <p>
-                Activate your Campus Food Pass for{" "}
+                Activate your Campus Pass for{" "}
                 <strong>₹1,000</strong> and get{" "}
                 <strong>₹200 free bonus</strong> credited immediately.
               </p>
@@ -205,13 +207,13 @@ export function Pass() {
                 disabled={c.busy}
                 onClick={() => openPay("first")}
               >
-                Buy Student Pass · Pay ₹1,000 for ₹1,200
+                Buy Campus Pass · Pay ₹1,000 for ₹1,200
               </button>
             </>
           ) : (
             <>
-              <span className="eyebrow">PASS ACTIVE · RECHARGE ANYTIME</span>
-              <h3>Recharge Campus Food Pass</h3>
+              <span className="eyebrow">CAMPUS PASS ACTIVE · RECHARGE ANYTIME</span>
+              <h3>Recharge Campus Pass</h3>
               <p>Top up your pass balance before placing meal orders.</p>
               <div className="chips">
                 {[200, 500, 1000].map((v) => (
@@ -484,7 +486,7 @@ export function Pass() {
                 <b>{l.reason}</b>
                 <small>
                   {l.order_id || "Student Pass"} ·{" "}
-                  {new Date(l.at).toLocaleDateString("en-IN")}
+                  {formatCampusDate(l.at)}
                 </small>
               </div>
               <div>
@@ -521,6 +523,8 @@ export function Checkout({ close }: { close: () => void }) {
     [paymentMethod, PM] = useState<"pass" | "online">(
       c.editing?.payment_method === "online" ? "online" : "pass",
     ),
+    [simOutcome, SO] = useState<"success" | "pending" | "failed">("success"),
+    [pendingPay, PP] = useState<Data | null>(null),
     [err, E] = useState(""),
     [sending, F] = useState(false);
   const key = useRef(crypto.randomUUID());
@@ -709,14 +713,82 @@ export function Checkout({ close }: { close: () => void }) {
             ) : (
               <>
                 <span>
-                  Payment method<b>Online (UPI / Card)</b>
+                  Payment method<b>Online (Simulated Demo)</b>
                 </span>
                 <span className="grand">
                   Order total<b>{rupees(total)}</b>
                 </span>
+                <label>
+                  Simulate Payment (Prototype Demo)
+                  <select
+                    value={simOutcome}
+                    onChange={(e) =>
+                      SO(
+                        e.target.value as "success" | "pending" | "failed",
+                      )
+                    }
+                  >
+                    <option value="success">
+                      Simulate Payment: Success
+                    </option>
+                    <option value="pending">
+                      Simulate Payment: Pending
+                    </option>
+                    <option value="failed">
+                      Simulate Payment: Failed
+                    </option>
+                  </select>
+                </label>
               </>
             )}
           </div>
+          {pendingPay && (
+            <div className="notice">
+              <span>
+                <strong>Simulated payment pending</strong> (
+                {pendingPay.payment_ref}) — No kitchen order has been placed
+                yet.
+              </span>
+              <button
+                type="button"
+                className="btn primary small"
+                disabled={sending}
+                onClick={async () => {
+                  if (sending) return;
+                  F(true);
+                  E("");
+                  try {
+                    const r = await api("student/checkout", {
+                      items: lines.map((l) => ({ id: l.m.id, qty: l.qty })),
+                      college: "aditya",
+                      building,
+                      slot,
+                      point: pick.id,
+                      date: s.date,
+                      total,
+                      note,
+                      paymentMethod: "online",
+                      simulateOutcome: "success",
+                      confirmed: true,
+                      requestKey: key.current,
+                    });
+                    PP(null);
+                    c.clear();
+                    await c.refresh();
+                    close();
+                    c.go("orders");
+                    c.toast("Order " + r.id + " confirmed.");
+                  } catch (e) {
+                    E((e as Error).message);
+                  } finally {
+                    F(false);
+                  }
+                }}
+              >
+                Complete simulated payment
+              </button>
+            </div>
+          )}
           {err && (
             <div className="error" role="alert">
               {err}
@@ -740,10 +812,18 @@ export function Checkout({ close }: { close: () => void }) {
                   total,
                   note,
                   paymentMethod,
+                  simulateOutcome:
+                    paymentMethod === "online" ? simOutcome : undefined,
                   confirmed: true,
                   replaceOrder: c.editing?.id,
                   requestKey: key.current,
                 });
+                if (r.payment_status === "pending" && !r.id) {
+                  PP(r);
+                  c.toast("Simulated payment is pending.");
+                  return;
+                }
+                PP(null);
                 c.clear();
                 await c.refresh();
                 close();
@@ -854,9 +934,15 @@ export function Orders() {
           <small>
             {o.building} · {o.point} · {niceDate(o.service_date)} · {o.slot}
           </small>
+          {o.overdue && (
+            <small className="overdue-note">
+              Previous-day order in Needs Review — staff will resolve or refund
+              with a recorded reason.
+            </small>
+          )}
           <div className="actions">
             <button className="btn dark small" onClick={() => S(o.id)}>
-              Track & view code
+              {o.status === -1 ? "View refund details" : "Track & view code"}
             </button>
             {o.status === 0 && (
               <button className="btn outline small" onClick={() => C(o.id)}>
@@ -902,7 +988,14 @@ export function Orders() {
       ))}
       {!shown.length && <Empty>No {filter.toLowerCase()} orders yet.</Empty>}
       {o && (
-        <Modal title="Order tracking" close={() => S(null)}>
+        <Modal
+          title={
+            o.status === -1
+              ? "Cancellation & refund receipt"
+              : "Order tracking"
+          }
+          close={() => S(null)}
+        >
           <div className="between">
             <b className="ref">{o.id}</b>
             <Pill n={o.status} />
@@ -910,78 +1003,133 @@ export function Orders() {
           <p>
             {o.vendor} to {o.building} · {o.point}
           </p>
-          <small>
-            Payment:{" "}
-            {o.payment_method === "online" ? "Online payment" : "Campus Pass"} ·{" "}
-            {paymentStatusLabel(o.payment_status)}
-            {o.refund_at
-              ? " · " +
-                new Date(o.refund_at).toLocaleTimeString("en-IN", {
-                  hour: "2-digit",
-                  minute: "2-digit",
-                  timeZone: "Asia/Kolkata",
-                })
-              : ""}
-            {o.cancel_reason ? " · " + o.cancel_reason : ""}
-          </small>
-          {o.status >= 0 && o.status < 3 && (
-            <small>
-              <Clock3 size={14} />{" "}
-              {o.status === 0
-                ? "Sent to kitchen · Est. prep ~" +
-                  Math.max(...o.lines.map((l: Data) => l.prep || 10)) +
-                  " min"
-                : o.status === 1
-                  ? "Kitchen is preparing your order (~" +
-                    Math.max(...o.lines.map((l: Data) => l.prep || 10)) +
-                    " min)"
-                  : "Packed & ready for delivery partner pickup"}
-            </small>
-          )}
-          {o.live_location && o.status >= 3 && o.status < 7 && (
-            <div className="notice">
-              <MapPin size={16} />
+          {o.status === -1 ? (
+            <div className="summary">
               <span>
-                Live delivery GPS: {o.live_location.lat.toFixed(4)},{" "}
-                {o.live_location.lng.toFixed(4)} ·{" "}
-                <a
-                  href={`https://www.google.com/maps?q=${o.live_location.lat},${o.live_location.lng}`}
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  Open in Google Maps
-                </a>
+                Original payment amount<b>{rupees(o.total)}</b>
               </span>
+              <span>
+                Payment method
+                <b>
+                  {o.payment_method === "online"
+                    ? "Online payment (Simulated)"
+                    : "Campus Pass"}
+                </b>
+              </span>
+              <span>
+                Cancelled by<b>{o.cancelled_by || "system"}</b>
+              </span>
+              <span>
+                Preparation stage
+                <b>{o.cancel_stage || "Order Confirmed"}</b>
+              </span>
+              <span>
+                Cancellation reason
+                <b>{o.cancel_reason || "Cancelled"}</b>
+              </span>
+              <span>
+                Cancelled at
+                <b>
+                  {o.cancelled_at
+                    ? `${formatCampusDate(o.cancelled_at)} ${formatCampusTime(o.cancelled_at)}`
+                    : formatCampusDate(o.updated_at)}
+                </b>
+              </span>
+              <span>
+                Stock restored
+                <b>{o.stock_restored ? "Yes" : "Pending / N/A"}</b>
+              </span>
+              <span>
+                Refund reference<b>{o.refund_ref || o.id}</b>
+              </span>
+              <span>
+                Refund requested
+                <b>
+                  {o.refund_requested_at || o.cancelled_at
+                    ? `${formatCampusDate(o.refund_requested_at || o.cancelled_at)} ${formatCampusTime(o.refund_requested_at || o.cancelled_at)}`
+                    : "Recorded"}
+                </b>
+              </span>
+              <span>
+                Refund status<b>{paymentStatusLabel(o.payment_status)}</b>
+              </span>
+              {o.payment_status === "refunded" && o.refund_at && (
+                <span>
+                  Refund completed
+                  <b>
+                    {formatCampusDate(o.refund_at)}{" "}
+                    {formatCampusTime(o.refund_at)}
+                  </b>
+                </span>
+              )}
             </div>
-          )}
-          <div className="tracking">
-            {stages.map((s, i) => (
-              <div className={i <= o.status ? "done" : ""} key={s}>
-                <i>{i <= o.status ? <Check size={12} /> : null}</i>
-                <span>{s}</span>
-                {o.events.find((e: Data) => e.status === i) && (
-                  <small>
-                    {new Date(
-                      o.events.find((e: Data) => e.status === i).at,
-                    ).toLocaleTimeString("en-IN", {
-                      hour: "2-digit",
-                      minute: "2-digit",
-                      timeZone: "Asia/Kolkata",
-                    })}
-                  </small>
-                )}
+          ) : (
+            <>
+              <small>
+                Payment:{" "}
+                {o.payment_method === "online"
+                  ? "Online payment"
+                  : "Campus Pass"}{" "}
+                · {paymentStatusLabel(o.payment_status)}
+              </small>
+              {o.status >= 0 && o.status < 3 && (
+                <small>
+                  <Clock3 size={14} />{" "}
+                  {o.status === 0
+                    ? "Sent to kitchen · Est. prep ~" +
+                      Math.max(...o.lines.map((l: Data) => l.prep || 10)) +
+                      " min"
+                    : o.status === 1
+                      ? "Kitchen is preparing your order (~" +
+                        Math.max(...o.lines.map((l: Data) => l.prep || 10)) +
+                        " min)"
+                      : "Packed & ready for delivery partner pickup"}
+                </small>
+              )}
+              {o.live_location && o.status >= 3 && o.status < 7 && (
+                <div className="notice">
+                  <MapPin size={16} />
+                  <span>
+                    Live delivery GPS: {o.live_location.lat.toFixed(4)},{" "}
+                    {o.live_location.lng.toFixed(4)} ·{" "}
+                    <a
+                      href={`https://www.google.com/maps?q=${o.live_location.lat},${o.live_location.lng}`}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      Open in Google Maps
+                    </a>
+                  </span>
+                </div>
+              )}
+              <div className="tracking">
+                {stages.map((s, i) => (
+                  <div className={i <= o.status ? "done" : ""} key={s}>
+                    <i>{i <= o.status ? <Check size={12} /> : null}</i>
+                    <span>{s}</span>
+                    {o.events.find((e: Data) => e.status === i) && (
+                      <small>
+                        {formatCampusTime(
+                          o.events.find((e: Data) => e.status === i).at,
+                        )}
+                      </small>
+                    )}
+                  </div>
+                ))}
               </div>
-            ))}
-          </div>
-          {o.status >= 0 && o.status < 7 && (
-            <div className="qr-panel">
-              <QR value={o.id + "/" + o.secret} />
-              <div>
-                <b>Student collection code</b>
-                <strong className="ref">{o.secret}</strong>
-                <small>Show this to the delivery partner at handover.</small>
-              </div>
-            </div>
+              {o.status >= 0 && o.status < 7 && (
+                <div className="qr-panel">
+                  <QR value={o.id + "/" + o.secret} />
+                  <div>
+                    <b>Student collection code</b>
+                    <strong className="ref">{o.secret}</strong>
+                    <small>
+                      Show this to the delivery partner at handover.
+                    </small>
+                  </div>
+                </div>
+              )}
+            </>
           )}
         </Modal>
       )}

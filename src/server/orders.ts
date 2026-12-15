@@ -12,9 +12,11 @@ import {
   nextDate,
   clock,
   dayOffset,
+  serverNow,
   Problem,
   type Row,
 } from "./db";
+import { resolveOrderSchedule, statusName } from "../shared";
 import { emitOrderEvent } from "./realtime";
 export async function checkout(db: D1Database, u: Row, p: Row) {
   check(
@@ -50,7 +52,14 @@ export async function checkout(db: D1Database, u: Row, p: Row) {
   const items: Row[] = [];
   let total = 0,
     units = 0;
-  const slot = await one(db, "SELECT * FROM slots WHERE id=?", str(p.slot));
+  const slotRows = await all(db, "SELECT * FROM slots WHERE id=?", str(p.slot));
+  const schedule = resolveOrderSchedule({
+    slots: slotRows,
+    slotId: str(p.slot),
+    requestedDate: str(p.date),
+    at: serverNow(),
+  });
+  const slot = schedule.slot;
   check(slot, "Choose a lunch slot.");
   const point = await one(
     db,
@@ -60,9 +69,9 @@ export async function checkout(db: D1Database, u: Row, p: Row) {
     str(p.college),
   );
   check(point, "Choose a collection point in your building.");
-  const date = str(p.date);
+  const date = schedule.serviceDate;
   check(
-    date === clock().day,
+    schedule.dateMatches,
     "Choose today's service date.",
   );
   for (const line of p.items) {
@@ -101,6 +110,71 @@ export async function checkout(db: D1Database, u: Row, p: Row) {
     base = date + "-" + slot.id + "-" + point.id,
     t = now(),
     stmts = [];
+  const simulateOutcome =
+    paymentMethod === "online" &&
+    (p.simulateOutcome === "failed" || p.simulateOutcome === "pending")
+      ? p.simulateOutcome
+      : "success";
+  if (paymentMethod === "online" && simulateOutcome === "failed") {
+    const failRef = "SIM-FAIL-" + crypto.randomUUID().slice(0, 8).toUpperCase();
+    await q(
+      db,
+      "INSERT INTO simulated_payments(request_key,student_id,status,payment_ref,amount,created_at,updated_at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(request_key) DO UPDATE SET status='failed',payment_ref=excluded.payment_ref,updated_at=excluded.updated_at",
+      key,
+      u.id,
+      "failed",
+      failRef,
+      total,
+      t,
+      t,
+    ).run();
+    throw new Problem(
+      402,
+      "Simulated online payment failed. No order was placed and no stock was deducted.",
+    );
+  }
+  if (paymentMethod === "online" && simulateOutcome === "pending") {
+    const pendRef = "SIM-PEND-" + crypto.randomUUID().slice(0, 8).toUpperCase();
+    await q(
+      db,
+      "INSERT INTO simulated_payments(request_key,student_id,status,payment_ref,amount,created_at,updated_at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(request_key) DO UPDATE SET status='pending',payment_ref=excluded.payment_ref,updated_at=excluded.updated_at",
+      key,
+      u.id,
+      "pending",
+      pendRef,
+      total,
+      t,
+      t,
+    ).run();
+    return {
+      id: null,
+      simulated: true,
+      payment_status: "pending",
+      payment_ref: pendRef,
+      requestKey: key,
+      message:
+        "Simulated online payment is pending. Confirm payment to send this order to the kitchen.",
+    };
+  }
+  const paymentRef =
+    paymentMethod === "online"
+      ? "SIM-PAY-" + crypto.randomUUID().slice(0, 8).toUpperCase()
+      : "PASS-" + id;
+  if (paymentMethod === "online") {
+    stmts.push(
+      q(
+        db,
+        "INSERT INTO simulated_payments(request_key,student_id,status,payment_ref,amount,created_at,updated_at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(request_key) DO UPDATE SET status='paid',payment_ref=excluded.payment_ref,updated_at=excluded.updated_at",
+        key,
+        u.id,
+        "paid",
+        paymentRef,
+        total,
+        t,
+        t,
+      ),
+    );
+  }
   const open = await one(
     db,
     "SELECT id FROM batches WHERE point_id=? AND slot_id=? AND service_date=? AND departed=0 AND exception IS NULL ORDER BY rowid DESC LIMIT 1",
@@ -166,7 +240,7 @@ export async function checkout(db: D1Database, u: Row, p: Row) {
   stmts.push(
     q(
       db,
-      "INSERT INTO orders(id,student_id,vendor_id,batch_id,status,total,secret,request_key,note,created_at,updated_at,payment_method,payment_status) VALUES(?,?,?,?,0,?,?,?,?,?,?,?,?)",
+      "INSERT INTO orders(id,student_id,vendor_id,batch_id,status,total,secret,request_key,note,created_at,updated_at,payment_method,payment_status,payment_ref) VALUES(?,?,?,?,0,?,?,?,?,?,?,?,?,?)",
       id,
       u.id,
       v,
@@ -179,6 +253,7 @@ export async function checkout(db: D1Database, u: Row, p: Row) {
       t,
       paymentMethod,
       "paid",
+      paymentRef,
     ),
   );
   for (const d of items) {
@@ -194,7 +269,7 @@ export async function checkout(db: D1Database, u: Row, p: Row) {
       q(db, "UPDATE menu SET stock=stock-? WHERE id=?", d.qty, d.id),
       q(
         db,
-        "INSERT INTO lines VALUES(?,?,?,?,?,?,?)",
+        "INSERT INTO lines(id,order_id,menu_id,name,price,qty,prep) VALUES(?,?,?,?,?,?,?)",
         l,
         id,
         d.id,
@@ -439,16 +514,28 @@ function refund(
   const id = o.id;
   const refundStatus =
     o.payment_method === "online" ? "refund_pending" : "refunded";
+  const refundRef =
+    (o.payment_method === "online" ? "SIM-REF-" : "PASS-REF-") +
+    id.slice(-8);
+  const refundCompletedAt = o.payment_method === "online" ? null : t;
+  const cancelStage = statusName(Number(o.status)) || "Order Confirmed";
   const stmts = [
-    guard(db, "EXISTS(SELECT 1 FROM orders WHERE id=? AND status=0)", id),
+    guard(
+      db,
+      "EXISTS(SELECT 1 FROM orders WHERE id=? AND status=0 AND stock_restored=0)",
+      id,
+    ),
     q(
       db,
-      "UPDATE orders SET status=-1,updated_at=?,payment_status=?,cancelled_by=?,cancel_reason=?,refund_at=? WHERE id=?",
+      "UPDATE orders SET status=-1,updated_at=?,payment_status=?,cancelled_by=?,cancel_reason=?,refund_at=?,refund_ref=?,refund_requested_at=?,stock_restored=1,cancel_stage=? WHERE id=?",
       t,
       refundStatus,
       actor,
       reason,
+      refundCompletedAt,
+      refundRef,
       t,
+      cancelStage,
       id,
     ),
     q(
@@ -494,7 +581,7 @@ function transition(
 export async function kitchenStep(db: D1Database, u: Row, p: Row) {
   const o = await one(
     db,
-    "SELECT o.id,o.status,o.student_id,o.vendor_id,o.batch_id,o.payment_status,b.partner_id FROM orders o JOIN batches b ON b.id=o.batch_id WHERE o.id=? AND o.vendor_id=?",
+    "SELECT o.id,o.status,o.student_id,o.vendor_id,o.batch_id,o.payment_status,b.partner_id,b.service_date FROM orders o JOIN batches b ON b.id=o.batch_id WHERE o.id=? AND o.vendor_id=?",
     str(p.order),
     u.vendor_id,
   );
@@ -503,9 +590,39 @@ export async function kitchenStep(db: D1Database, u: Row, p: Row) {
     "This packet is no longer at that kitchen step.",
     409,
   );
+  check(
+    o.service_date >= clock().day,
+    "Previous-day orders cannot be prepared. Resolve them from Needs Review.",
+    409,
+  );
   const t = now();
   const next = o.status + 1;
-  await atomic(db, transition(db, p.order, o.status, next, u.id, t));
+  const stmts = [...transition(db, p.order, o.status, next, u.id, t)];
+  if (next === 1) {
+    stmts.push(
+      q(
+        db,
+        "UPDATE lines SET preparing_qty=qty-prepared_qty-packed_qty,prep_status=CASE WHEN packed_qty=qty THEN 3 WHEN prepared_qty>0 THEN 2 ELSE 1 END WHERE order_id=? AND packed_qty<qty",
+        o.id,
+      ),
+    );
+  } else if (next === 2) {
+    stmts.push(
+      q(
+        db,
+        "UPDATE lines SET preparing_qty=0,prepared_qty=0,packed_qty=qty,prep_status=3 WHERE order_id=?",
+        o.id,
+      ),
+      q(
+        db,
+        "UPDATE packets SET packed_at=?,packed_by=? WHERE packed_at IS NULL AND line_id IN (SELECT id FROM lines WHERE order_id=?)",
+        t,
+        u.id,
+        o.id,
+      ),
+    );
+  }
+  await atomic(db, stmts);
   emitOrderEvent(
     next === 2 ? "order_ready" : "kitchen_preparing",
     {
@@ -529,12 +646,18 @@ export async function kitchenStepBatch(db: D1Database, u: Row, p: Row) {
   const placeholders = ids.map(() => "?").join(",");
   const rows = await all(
     db,
-    `SELECT o.id,o.status,o.student_id,o.vendor_id,o.batch_id,o.payment_status,b.partner_id FROM orders o JOIN batches b ON b.id=o.batch_id WHERE o.vendor_id=? AND o.status BETWEEN 0 AND ? AND o.id IN (${placeholders})`,
+    `SELECT o.id,o.status,o.student_id,o.vendor_id,o.batch_id,o.payment_status,b.partner_id,b.service_date FROM orders o JOIN batches b ON b.id=o.batch_id WHERE o.vendor_id=? AND o.status BETWEEN 0 AND ? AND o.id IN (${placeholders})`,
     u.vendor_id,
     target - 1,
     ...ids,
   );
   check(rows.length > 0, "No matching orders need that update.", 409);
+  const todayStr = clock().day;
+  check(
+    rows.every((o) => o.service_date >= todayStr),
+    "Previous-day orders cannot be prepared. Resolve them from Needs Review.",
+    409,
+  );
   const t = now();
   const stmts = [];
   for (const o of rows) {
@@ -551,6 +674,30 @@ export async function kitchenStepBatch(db: D1Database, u: Row, p: Row) {
     for (let st = o.status + 1; st <= target; st++) {
       stmts.push(
         q(db, "INSERT INTO events VALUES(?,?,?,?,?)", uid("E"), o.id, st, t, u.id),
+      );
+    }
+    if (target === 1) {
+      stmts.push(
+        q(
+          db,
+          "UPDATE lines SET preparing_qty=qty-prepared_qty-packed_qty,prep_status=CASE WHEN packed_qty=qty THEN 3 WHEN prepared_qty>0 THEN 2 ELSE 1 END WHERE order_id=? AND packed_qty<qty",
+          o.id,
+        ),
+      );
+    } else if (target === 2) {
+      stmts.push(
+        q(
+          db,
+          "UPDATE lines SET preparing_qty=0,prepared_qty=0,packed_qty=qty,prep_status=3 WHERE order_id=?",
+          o.id,
+        ),
+        q(
+          db,
+          "UPDATE packets SET packed_at=?,packed_by=? WHERE packed_at IS NULL AND line_id IN (SELECT id FROM lines WHERE order_id=?)",
+          t,
+          u.id,
+          o.id,
+        ),
       );
     }
   }
@@ -975,4 +1122,750 @@ export async function defer(db: D1Database, u: Row, p: Row) {
     },
     { partnerId: b.partner_id },
   );
+}
+
+export async function resolveOverdueOrder(db: D1Database, u: Row, p: Row) {
+  check(
+    u.role === "admin" || u.role === "canteen",
+    "Only authorised staff can resolve overdue orders.",
+    403,
+  );
+  const id = str(p.order);
+  const action =
+    p.action === "complete" ? "complete" : p.action === "cancel" ? "cancel" : "";
+  check(action, "Choose a valid resolution action (complete or cancel).");
+  const reason = str(p.reason, 200);
+  check(reason.length >= 5, "Enter a resolution reason (at least 5 characters).");
+  const o = await one(
+    db,
+    "SELECT o.*,b.partner_id,b.service_date FROM orders o JOIN batches b ON b.id=o.batch_id WHERE o.id=?",
+    id,
+  );
+  check(o, "Order not found.", 404);
+  if (u.role === "canteen") {
+    check(
+      o.vendor_id === u.vendor_id,
+      "This order belongs to a different canteen.",
+      403,
+    );
+  }
+  const todayStr = clock().day;
+  check(
+    o.service_date < todayStr && o.status >= 0 && o.status < 7,
+    "Only unfinished orders from a previous service date can be resolved here.",
+    409,
+  );
+  const t = now();
+  if (action === "complete") {
+    await atomic(db, [
+      guard(
+        db,
+        "EXISTS(SELECT 1 FROM orders WHERE id=? AND status>=0 AND status<7)",
+        o.id,
+      ),
+      q(db, "UPDATE orders SET status=7,updated_at=? WHERE id=?", t, o.id),
+      q(
+        db,
+        "INSERT OR IGNORE INTO events VALUES(?,?,7,?,?)",
+        uid("E"),
+        o.id,
+        t,
+        u.id,
+      ),
+      q(
+        db,
+        "INSERT OR IGNORE INTO verifications VALUES(?,?,?)",
+        o.id,
+        u.id,
+        t,
+      ),
+      q(
+        db,
+        "INSERT INTO resolutions(order_id,action,reason,actor,at) VALUES(?,?,?,?,?)",
+        o.id,
+        "complete",
+        reason,
+        u.id,
+        t,
+      ),
+      q(
+        db,
+        "INSERT INTO notifications VALUES(?,?,?,?,?)",
+        uid("N"),
+        o.student_id,
+        o.id,
+        `Previous-day order ${o.id} resolved as completed: ${reason}`,
+        t,
+      ),
+    ]);
+    emitOrderEvent(
+      "order_collected",
+      {
+        orderId: o.id,
+        batchId: o.batch_id,
+        status: 7,
+        paymentStatus: o.payment_status,
+        eventTime: t,
+      },
+      {
+        studentId: o.student_id,
+        vendorId: o.vendor_id,
+        partnerId: o.partner_id,
+      },
+    );
+    return { id: o.id, status: 7, action: "complete", reason };
+  }
+  const refundStatus =
+    o.payment_method === "online" ? "refund_pending" : "refunded";
+  const refundRef =
+    (o.payment_method === "online" ? "SIM-REF-" : "PASS-REF-") +
+    o.id.slice(-8);
+  const refundCompletedAt = o.payment_method === "online" ? null : t;
+  const cancelStage = statusName(Number(o.status)) || "Order Confirmed";
+  const stmts = [
+    guard(
+      db,
+      "EXISTS(SELECT 1 FROM orders WHERE id=? AND status>=0 AND status<7 AND stock_restored=0)",
+      o.id,
+    ),
+    q(
+      db,
+      "UPDATE orders SET status=-1,updated_at=?,payment_status=?,cancelled_by=?,cancel_reason=?,refund_at=?,refund_ref=?,refund_requested_at=?,stock_restored=1,cancel_stage=? WHERE id=?",
+      t,
+      refundStatus,
+      u.id,
+      reason,
+      refundCompletedAt,
+      refundRef,
+      t,
+      cancelStage,
+      o.id,
+    ),
+    q(
+      db,
+      "UPDATE menu SET stock=stock+(SELECT sum(qty) FROM lines WHERE order_id=? AND menu_id=menu.id) WHERE id IN(SELECT menu_id FROM lines WHERE order_id=?)",
+      o.id,
+      o.id,
+    ),
+    q(
+      db,
+      "INSERT OR IGNORE INTO events VALUES(?,?,-1,?,?)",
+      uid("E"),
+      o.id,
+      t,
+      u.id,
+    ),
+    q(
+      db,
+      "INSERT INTO resolutions(order_id,action,reason,actor,at) VALUES(?,?,?,?,?)",
+      o.id,
+      "cancel",
+      reason,
+      u.id,
+      t,
+    ),
+    q(
+      db,
+      "INSERT INTO notifications VALUES(?,?,?,?,?)",
+      uid("N"),
+      o.student_id,
+      o.id,
+      o.payment_method === "online"
+        ? `Previous-day order ${o.id} resolved & cancelled (${reason}). Demo online refund pending.`
+        : `Previous-day order ${o.id} resolved & cancelled (${reason}). Campus Pass refunded.`,
+      t,
+    ),
+  ];
+  if (o.payment_method !== "online") {
+    stmts.push(
+      q(
+        db,
+        "UPDATE passes SET balance=balance+? WHERE user_id=?",
+        o.total,
+        o.student_id,
+      ),
+      q(
+        db,
+        "INSERT INTO ledger SELECT ?,?,?,?,balance,'Overdue resolution refund',? FROM passes WHERE user_id=?",
+        uid("T"),
+        o.student_id,
+        o.id,
+        o.total,
+        t,
+        o.student_id,
+      ),
+    );
+  }
+  await atomic(db, stmts);
+  emitOrderEvent(
+    "order_cancelled",
+    {
+      orderId: o.id,
+      batchId: o.batch_id,
+      status: -1,
+      paymentStatus: refundStatus,
+      eventTime: t,
+    },
+    {
+      studentId: o.student_id,
+      vendorId: o.vendor_id,
+      partnerId: o.partner_id,
+    },
+  );
+  return {
+    id: o.id,
+    status: -1,
+    payment_status: refundStatus,
+    action: "cancel",
+    reason,
+  };
+}
+
+export async function dishStep(db: D1Database, u: Row, p: Row) {
+  const menuId = str(p.menuId);
+  check(menuId, "Select a dish to update.");
+  const action =
+    p.action === "start" || p.action === "prepare" || p.action === "pack"
+      ? p.action
+      : "";
+  check(action, "Choose a valid preparation action (start, prepare, or pack).");
+  const todayStr = clock().day;
+  const orderIds = Array.isArray(p.orders)
+    ? [...new Set(p.orders.map((x: unknown) => str(x)).filter(Boolean))]
+    : [];
+  const slotFilter = str(p.slot);
+  const dateFilter = str(p.date);
+  let sql =
+    "SELECT l.*,o.status order_status,o.student_id,o.vendor_id,o.batch_id,o.payment_status,b.partner_id,b.service_date,b.slot_id,s.start_min FROM lines l JOIN orders o ON o.id=l.order_id JOIN batches b ON b.id=o.batch_id JOIN slots s ON s.id=b.slot_id WHERE o.vendor_id=? AND l.menu_id=? AND o.status IN (0,1) AND b.service_date>=?";
+  const args: any[] = [u.vendor_id, menuId, todayStr];
+  if (slotFilter && slotFilter !== "all") {
+    sql += " AND b.slot_id=?";
+    args.push(slotFilter);
+  }
+  if (dateFilter && dateFilter !== "active") {
+    sql += " AND b.service_date=?";
+    args.push(dateFilter);
+  }
+  if (orderIds.length) {
+    sql += ` AND o.id IN (${orderIds.map(() => "?").join(",")})`;
+    args.push(...orderIds);
+  }
+  sql += " ORDER BY b.service_date ASC, s.start_min ASC, o.created_at ASC";
+  const candidateLines = await all(db, sql, ...args);
+  check(
+    candidateLines.length > 0,
+    "No active non-overdue portions found for this dish.",
+    409,
+  );
+  let remaining =
+    p.qty !== undefined && p.qty !== null
+      ? integer(Number(p.qty), 1, 500)
+      : Number.MAX_SAFE_INTEGER;
+  const t = now();
+  const stmts: D1PreparedStatement[] = [];
+  const updatedByOrder: Record<string, { lineId: string; packedQty: number }> =
+    {};
+  const orderMeta: Record<string, Row> = {};
+  let movedTotal = 0;
+
+  for (const l of candidateLines) {
+    if (remaining <= 0) break;
+    const qty = Number(l.qty);
+    let preparing = Number(l.preparing_qty || 0);
+    let prepared = Number(l.prepared_qty || 0);
+    let packed = Number(l.packed_qty || 0);
+    let pending = Math.max(0, qty - preparing - prepared - packed);
+    let delta = 0;
+
+    if (action === "start") {
+      const take = Math.min(remaining, pending);
+      if (take > 0) {
+        pending -= take;
+        preparing += take;
+        delta = take;
+      }
+    } else if (action === "prepare") {
+      const fromPrep = Math.min(remaining, preparing);
+      const fromPend = Math.min(remaining - fromPrep, pending);
+      const take = fromPrep + fromPend;
+      if (take > 0) {
+        preparing -= fromPrep;
+        pending -= fromPend;
+        prepared += take;
+        delta = take;
+      }
+    } else {
+      const fromDone = Math.min(remaining, prepared);
+      const fromPrep = Math.min(remaining - fromDone, preparing);
+      const fromPend = Math.min(remaining - fromDone - fromPrep, pending);
+      const take = fromDone + fromPrep + fromPend;
+      if (take > 0) {
+        prepared -= fromDone;
+        preparing -= fromPrep;
+        pending -= fromPend;
+        packed += take;
+        delta = take;
+      }
+    }
+    if (delta === 0) continue;
+    remaining -= delta;
+    movedTotal += delta;
+    const prepStatus =
+      packed === qty ? 3 : prepared > 0 ? 2 : preparing > 0 ? 1 : 0;
+
+    stmts.push(
+      guard(
+        db,
+        "EXISTS(SELECT 1 FROM orders WHERE id=? AND vendor_id=? AND status IN (0,1))",
+        l.order_id,
+        u.vendor_id,
+      ),
+      q(
+        db,
+        "UPDATE lines SET preparing_qty=?,prepared_qty=?,packed_qty=?,prep_status=? WHERE id=?",
+        preparing,
+        prepared,
+        packed,
+        prepStatus,
+        l.id,
+      ),
+    );
+    if (action === "pack") {
+      const unpacked = await all(
+        db,
+        "SELECT code FROM packets WHERE line_id=? AND packed_at IS NULL ORDER BY code LIMIT ?",
+        l.id,
+        delta,
+      );
+      for (const pk of unpacked) {
+        stmts.push(
+          q(
+            db,
+            "UPDATE packets SET packed_at=?,packed_by=? WHERE code=? AND packed_at IS NULL",
+            t,
+            u.id,
+            pk.code,
+          ),
+        );
+      }
+    }
+    updatedByOrder[l.order_id] = { lineId: l.id, packedQty: packed };
+    orderMeta[l.order_id] = l;
+  }
+
+  check(
+    movedTotal > 0,
+    "No remaining portions match that preparation stage.",
+    409,
+  );
+
+  const orderFinalStatus: Record<string, number> = {};
+  for (const oid of Object.keys(orderMeta)) {
+    const o = orderMeta[oid];
+    const allLines = await all(
+      db,
+      "SELECT id,qty,packed_qty FROM lines WHERE order_id=?",
+      oid,
+    );
+    const upd = updatedByOrder[oid];
+    const allPacked = allLines.every((x) =>
+      x.id === upd.lineId ? upd.packedQty >= Number(x.qty) : Number(x.packed_qty || 0) >= Number(x.qty),
+    );
+    const targetStatus = allPacked ? 2 : Math.max(1, Number(o.order_status));
+    orderFinalStatus[oid] = targetStatus;
+    if (targetStatus > Number(o.order_status)) {
+      stmts.push(
+        q(db, "UPDATE orders SET status=?,updated_at=? WHERE id=?", targetStatus, t, oid),
+      );
+      for (let st = Number(o.order_status) + 1; st <= targetStatus; st++) {
+        stmts.push(
+          q(
+            db,
+            "INSERT OR IGNORE INTO events VALUES(?,?,?,?,?)",
+            uid("E"),
+            oid,
+            st,
+            t,
+            u.id,
+          ),
+        );
+      }
+    }
+  }
+
+  await atomic(db, stmts);
+
+  for (const oid of Object.keys(orderMeta)) {
+    const o = orderMeta[oid];
+    const st = orderFinalStatus[oid];
+    emitOrderEvent(
+      st === 2 ? "order_ready" : "kitchen_preparing",
+      {
+        orderId: oid,
+        batchId: o.batch_id,
+        status: st,
+        paymentStatus: o.payment_status,
+        eventTime: t,
+      },
+      {
+        studentId: o.student_id,
+        vendorId: o.vendor_id,
+        partnerId: o.partner_id,
+      },
+    );
+  }
+  return { updated: movedTotal, orders: Object.keys(orderMeta).length };
+}
+
+export async function packPacket(db: D1Database, u: Row, p: Row) {
+  const orderId = str(p.order);
+  const code = str(p.code);
+  const packAll = p.packAll === true;
+  const o = await one(
+    db,
+    "SELECT o.*,b.partner_id,b.service_date FROM orders o JOIN batches b ON b.id=o.batch_id WHERE o.id=? AND o.vendor_id=?",
+    orderId,
+    u.vendor_id,
+  );
+  check(o, "Order not found.", 404);
+  check(
+    o.service_date >= clock().day,
+    "Previous-day orders cannot be packed. Resolve them from Needs Review.",
+    409,
+  );
+  check(
+    o.status === 0 || o.status === 1 || o.status === 2,
+    "This order is no longer open for kitchen packing.",
+    409,
+  );
+
+  const packets = await all(
+    db,
+    "SELECT pk.*,l.id line_id,l.qty,l.preparing_qty,l.prepared_qty,l.packed_qty FROM packets pk JOIN lines l ON l.id=pk.line_id WHERE l.order_id=? ORDER BY pk.code",
+    o.id,
+  );
+  check(packets.length > 0, "No packets found for this order.", 404);
+  const t = now();
+
+  if (packAll) {
+    const unpacked = packets.filter((pk) => !pk.packed_at);
+    if (!unpacked.length) {
+      return {
+        id: o.id,
+        alreadyPacked: true,
+        packedCount: packets.length,
+        totalPackets: packets.length,
+        status: o.status,
+      };
+    }
+    check(
+      o.status === 0 || o.status === 1,
+      "This order is no longer open for kitchen packing.",
+      409,
+    );
+    const stmts = [
+      guard(
+        db,
+        "EXISTS(SELECT 1 FROM orders WHERE id=? AND vendor_id=? AND status IN (0,1))",
+        o.id,
+        u.vendor_id,
+      ),
+      q(
+        db,
+        "UPDATE packets SET packed_at=?,packed_by=? WHERE packed_at IS NULL AND line_id IN (SELECT id FROM lines WHERE order_id=?)",
+        t,
+        u.id,
+        o.id,
+      ),
+      q(
+        db,
+        "UPDATE lines SET preparing_qty=0,prepared_qty=0,packed_qty=qty,prep_status=3 WHERE order_id=?",
+        o.id,
+      ),
+      q(db, "UPDATE orders SET status=2,updated_at=? WHERE id=?", t, o.id),
+    ];
+    for (let st = o.status + 1; st <= 2; st++) {
+      stmts.push(
+        q(
+          db,
+          "INSERT OR IGNORE INTO events VALUES(?,?,?,?,?)",
+          uid("E"),
+          o.id,
+          st,
+          t,
+          u.id,
+        ),
+      );
+    }
+    await atomic(db, stmts);
+    emitOrderEvent(
+      "order_ready",
+      {
+        orderId: o.id,
+        batchId: o.batch_id,
+        status: 2,
+        paymentStatus: o.payment_status,
+        eventTime: t,
+      },
+      { studentId: o.student_id, vendorId: o.vendor_id, partnerId: o.partner_id },
+    );
+    return {
+      id: o.id,
+      packedCount: packets.length,
+      totalPackets: packets.length,
+      status: 2,
+    };
+  }
+
+  check(code, "Packet code is required.");
+  const pk = packets.find((x) => x.code === code);
+  check(pk, "Packet does not belong to this order.", 404);
+  const alreadyPackedCount = packets.filter((x) => x.packed_at).length;
+  if (pk.packed_at) {
+    return {
+      id: o.id,
+      code,
+      alreadyPacked: true,
+      packedCount: alreadyPackedCount,
+      totalPackets: packets.length,
+      status: o.status,
+    };
+  }
+  check(
+    o.status === 0 || o.status === 1,
+    "This order is no longer open for kitchen packing.",
+    409,
+  );
+
+  const newLinePacked = Number(pk.packed_qty || 0) + 1;
+  let preparing = Number(pk.preparing_qty || 0);
+  let prepared = Number(pk.prepared_qty || 0);
+  if (prepared > 0) prepared -= 1;
+  else if (preparing > 0) preparing -= 1;
+  const lineQty = Number(pk.qty);
+  const prepStatus =
+    newLinePacked >= lineQty
+      ? 3
+      : prepared > 0
+        ? 2
+        : preparing > 0
+          ? 1
+          : 0;
+  const newTotalPacked = alreadyPackedCount + 1;
+  const nextOrderStatus =
+    newTotalPacked >= packets.length ? 2 : Math.max(1, o.status);
+
+  const stmts = [
+    guard(
+      db,
+      "EXISTS(SELECT 1 FROM orders WHERE id=? AND vendor_id=? AND status IN (0,1)) AND EXISTS(SELECT 1 FROM packets WHERE code=? AND packed_at IS NULL)",
+      o.id,
+      u.vendor_id,
+      code,
+    ),
+    q(
+      db,
+      "UPDATE packets SET packed_at=?,packed_by=? WHERE code=? AND packed_at IS NULL",
+      t,
+      u.id,
+      code,
+    ),
+    q(
+      db,
+      "UPDATE lines SET preparing_qty=?,prepared_qty=?,packed_qty=?,prep_status=? WHERE id=?",
+      preparing,
+      prepared,
+      Math.min(lineQty, newLinePacked),
+      prepStatus,
+      pk.line_id,
+    ),
+  ];
+  if (nextOrderStatus > o.status) {
+    stmts.push(
+      q(
+        db,
+        "UPDATE orders SET status=?,updated_at=? WHERE id=?",
+        nextOrderStatus,
+        t,
+        o.id,
+      ),
+    );
+    for (let st = o.status + 1; st <= nextOrderStatus; st++) {
+      stmts.push(
+        q(
+          db,
+          "INSERT OR IGNORE INTO events VALUES(?,?,?,?,?)",
+          uid("E"),
+          o.id,
+          st,
+          t,
+          u.id,
+        ),
+      );
+    }
+  }
+  await atomic(db, stmts);
+  emitOrderEvent(
+    nextOrderStatus === 2 ? "order_ready" : "kitchen_preparing",
+    {
+      orderId: o.id,
+      batchId: o.batch_id,
+      status: nextOrderStatus,
+      paymentStatus: o.payment_status,
+      eventTime: t,
+    },
+    { studentId: o.student_id, vendorId: o.vendor_id, partnerId: o.partner_id },
+  );
+  return {
+    id: o.id,
+    code,
+    packedCount: newTotalPacked,
+    totalPackets: packets.length,
+    status: nextOrderStatus,
+  };
+}
+
+export async function refundStep(db: D1Database, u: Row, p: Row) {
+  check(
+    u.role === "admin" || u.role === "canteen",
+    "Only authorised staff can update refund status.",
+    403,
+  );
+  const id = str(p.order);
+  const target =
+    p.status === "refunded" ||
+    p.status === "refund_failed" ||
+    p.status === "refund_pending"
+      ? p.status
+      : "";
+  check(
+    target,
+    "Choose a valid refund status (refunded, refund_failed, or refund_pending).",
+  );
+  const o = await one(
+    db,
+    "SELECT o.*,b.partner_id FROM orders o JOIN batches b ON b.id=o.batch_id WHERE o.id=?",
+    id,
+  );
+  check(o, "Order not found.", 404);
+  if (u.role === "canteen") {
+    check(
+      o.vendor_id === u.vendor_id,
+      "This order belongs to a different canteen.",
+      403,
+    );
+  }
+  check(
+    o.status === -1 && o.payment_method === "online",
+    "Only cancelled online-payment orders have simulated online refunds.",
+    409,
+  );
+  const t = now();
+  const refundAt = target === "refunded" ? t : null;
+  const note =
+    target === "refunded"
+      ? `Simulated online refund completed for ${o.id}.`
+      : target === "refund_failed"
+        ? `Simulated online refund failed for ${o.id}. Staff can retry.`
+        : `Simulated online refund re-queued for ${o.id}.`;
+  await atomic(db, [
+    guard(
+      db,
+      "EXISTS(SELECT 1 FROM orders WHERE id=? AND status=-1 AND payment_method='online')",
+      o.id,
+    ),
+    q(
+      db,
+      "UPDATE orders SET payment_status=?,refund_at=?,updated_at=? WHERE id=?",
+      target,
+      refundAt,
+      t,
+      o.id,
+    ),
+    q(
+      db,
+      "INSERT INTO notifications VALUES(?,?,?,?,?)",
+      uid("N"),
+      o.student_id,
+      o.id,
+      note,
+      t,
+    ),
+  ]);
+  emitOrderEvent(
+    target === "refunded" ? "refund_completed" : "refund_pending",
+    {
+      orderId: o.id,
+      batchId: o.batch_id,
+      status: -1,
+      paymentStatus: target,
+      eventTime: t,
+    },
+    { studentId: o.student_id, vendorId: o.vendor_id, partnerId: o.partner_id },
+  );
+  return {
+    id: o.id,
+    payment_status: target,
+    refund_at: refundAt,
+    refund_ref: o.refund_ref,
+  };
+}
+
+export async function adminCancel(db: D1Database, u: Row, p: Row) {
+  check(u.role === "admin", "Admin access required.", 403);
+  const id = str(p.order);
+  const o = await one(
+    db,
+    "SELECT o.*,b.partner_id FROM orders o JOIN batches b ON b.id=o.batch_id WHERE o.id=?",
+    id,
+  );
+  check(o, "Order unavailable.", 404);
+  if (o.status === -1) {
+    return {
+      id: o.id,
+      status: -1,
+      payment_status: o.payment_status,
+      alreadyCancelled: true,
+    };
+  }
+  check(
+    o.status === 0,
+    "Only unprepared orders can be cancelled directly. Use Needs Review for overdue or prepared orders.",
+    409,
+  );
+  const t = now();
+  const reason = str(p.reason, 200) || "Cancelled by administrator";
+  const refundStatus =
+    o.payment_method === "online" ? "refund_pending" : "refunded";
+  await atomic(db, [
+    ...refund(db, { id: o.student_id }, o, t, "admin", reason),
+    q(
+      db,
+      "INSERT INTO notifications VALUES(?,?,?,?,?)",
+      uid("N"),
+      o.student_id,
+      o.id,
+      o.payment_method === "online"
+        ? `Order ${o.id} cancelled by admin (${reason}). Demo online refund is pending.`
+        : `Order ${o.id} cancelled by admin (${reason}). Campus Pass refunded.`,
+      t,
+    ),
+  ]);
+  emitOrderEvent(
+    "order_cancelled",
+    {
+      orderId: o.id,
+      batchId: o.batch_id,
+      status: -1,
+      paymentStatus: refundStatus,
+      eventTime: t,
+    },
+    { studentId: o.student_id, vendorId: o.vendor_id, partnerId: o.partner_id },
+  );
+  return {
+    id: o.id,
+    status: -1,
+    payment_status: refundStatus,
+    alreadyCancelled: false,
+  };
 }
