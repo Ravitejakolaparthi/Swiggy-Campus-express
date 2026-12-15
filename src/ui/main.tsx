@@ -28,7 +28,8 @@ function App() {
     [failure, F] = useState(""),
     [busy, B] = useState(false),
     [kitchen, K] = useState(""),
-    [liveState, L] = useState<"live" | "reconnecting">("live");
+    [liveState, L] = useState<"live" | "reconnecting">("live"),
+    [waking, W] = useState(false);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
       undefined,
     ),
@@ -136,7 +137,10 @@ function App() {
     F("");
   }, []);
   useEffect(() => {
-    refresh().catch((e) => F(e.message));
+    const wakeTimer = setTimeout(() => W(true), 3000);
+    refresh()
+      .catch((e) => F(e.message))
+      .finally(() => clearTimeout(wakeTimer));
     const id = setInterval(() => {
       if (document.visibilityState === "visible")
         refresh().catch((e) => F(e.message));
@@ -148,6 +152,7 @@ function App() {
     window.addEventListener("hashchange", h);
     document.addEventListener("visibilitychange", vis);
     return () => {
+      clearTimeout(wakeTimer);
       clearInterval(id);
       window.removeEventListener("hashchange", h);
       document.removeEventListener("visibilitychange", vis);
@@ -324,7 +329,15 @@ function App() {
               </button>
             </div>
           ) : (
-            <div className="skeleton" aria-label="Loading campus menu" />
+            <>
+              {waking && (
+                <div className="notice" role="status">
+                  Waking up campus server… this can take 20–30 seconds on free
+                  hosting.
+                </div>
+              )}
+              <div className="skeleton" aria-label="Loading campus menu" />
+            </>
           )
         ) : (
           <div className="page" key={page}>

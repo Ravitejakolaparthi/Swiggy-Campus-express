@@ -150,7 +150,8 @@ export function Pass() {
   const c = useCampus();
   const balance = c.overview.pass?.balance || 0;
   const claimed = Boolean(c.overview.firstPassClaimed);
-  const [amount, setAmount] = useState(500);
+  const [amountInput, setAmountInput] = useState("500");
+  const amount = Number(amountInput) || 0;
   const [payModal, setPayModal] = useState<"first" | "topup" | null>(null);
   const [channel, setChannel] = useState<"upi" | "card" | "netbanking">("upi");
   const [payRef, setPayRef] = useState("aarav@upi");
@@ -218,7 +219,7 @@ export function Pass() {
                     key={v}
                     type="button"
                     className={"chip" + (amount === v ? " on" : "")}
-                    onClick={() => setAmount(v)}
+                    onClick={() => setAmountInput(String(v))}
                   >
                     {rupees(v)}
                     {v === 500 ? " (+₹25)" : v === 1000 ? " (+₹100)" : ""}
@@ -228,12 +229,18 @@ export function Pass() {
               <label>
                 Custom amount (₹50 – ₹5,000)
                 <input
-                  type="number"
-                  min={50}
-                  max={5000}
-                  step={10}
-                  value={amount}
-                  onChange={(e) => setAmount(Number(e.target.value))}
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={4}
+                  placeholder="Enter amount (50 – 5000)"
+                  value={amountInput}
+                  onChange={(e) =>
+                    setAmountInput(
+                      e.target.value
+                        .replace(/[^0-9]/g, "")
+                        .replace(/^0+(?=\d)/, ""),
+                    )
+                  }
                 />
               </label>
               <button
