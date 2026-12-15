@@ -48,6 +48,17 @@ export async function orderView(db: D1Database, role: string, u: Row) {
         where +
         " ORDER BY o.created_at DESC,o.id",
       key,
+    ).catch(() =>
+      all(
+        db,
+        "SELECT o.id,o.status,o.total,o.note,o.payment_method,o.payment_status,o.cancelled_by,o.cancel_reason,o.refund_at,o.created_at,o.updated_at,o.batch_id,o.vendor_id,o.student_id AS reference,b.service_date,b.slot_id,b.exception,b.departed,p.id point_id,g.id building_id,g.name building,p.name point,s.label slot,s.start_min,v.name vendor,v.route" +
+          (isStudent ? ",o.secret" : "") +
+          joins +
+          "WHERE " +
+          where +
+          " ORDER BY o.created_at DESC,o.id",
+        key,
+      ),
     ),
     all(
       db,
@@ -78,7 +89,7 @@ export async function orderView(db: D1Database, role: string, u: Row) {
         "JOIN resolutions r ON r.order_id=o.id WHERE " +
         where,
       key,
-    ),
+    ).catch(() => []),
   ]);
   const todayStr = clock().day;
   const nowDate = serverNow();

@@ -1043,53 +1043,43 @@ const menu = [
     "Veg hakka noodles.",
   ],
 ];
-export async function seed(db: D1Database) {
-  await statement(
-    db,
+const ensuredDbs = new WeakSet<object>();
+async function ensureSchemaExtensions(db: D1Database) {
+  if (ensuredDbs.has(db)) return;
+  ensuredDbs.add(db);
+  for (const ddl of [
     "CREATE TABLE IF NOT EXISTS resolutions(order_id TEXT PRIMARY KEY REFERENCES orders(id),action TEXT NOT NULL,reason TEXT NOT NULL,actor TEXT NOT NULL REFERENCES users(id),at TEXT NOT NULL)",
-  ).run();
-  await statement(
-    db,
     "CREATE TABLE IF NOT EXISTS simulated_payments(request_key TEXT PRIMARY KEY,student_id TEXT NOT NULL REFERENCES users(id),status TEXT NOT NULL,payment_ref TEXT NOT NULL,amount INTEGER NOT NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL)",
-  ).run();
-  const orderCols = new Set(
-    (await all(db, "PRAGMA table_info(orders)")).map((r) => String(r.name)),
-  );
-  for (const col of [
-    "payment_ref TEXT",
-    "refund_ref TEXT",
-    "refund_requested_at TEXT",
-    "stock_restored INTEGER NOT NULL DEFAULT 0",
-    "cancel_stage TEXT",
   ]) {
-    const name = col.split(" ")[0];
-    if (!orderCols.has(name))
-      await statement(db, `ALTER TABLE orders ADD COLUMN ${col}`).run();
+    try {
+      await statement(db, ddl).run();
+    } catch {}
   }
-  const lineCols = new Set(
-    (await all(db, "PRAGMA table_info(lines)")).map((r) => String(r.name)),
-  );
-  for (const col of [
-    "prep_status INTEGER NOT NULL DEFAULT 0",
-    "preparing_qty INTEGER NOT NULL DEFAULT 0",
-    "prepared_qty INTEGER NOT NULL DEFAULT 0",
-    "packed_qty INTEGER NOT NULL DEFAULT 0",
+  for (const [probe, alter] of [
+    ["SELECT payment_ref FROM orders LIMIT 1", "ALTER TABLE orders ADD COLUMN payment_ref TEXT"],
+    ["SELECT refund_ref FROM orders LIMIT 1", "ALTER TABLE orders ADD COLUMN refund_ref TEXT"],
+    ["SELECT refund_requested_at FROM orders LIMIT 1", "ALTER TABLE orders ADD COLUMN refund_requested_at TEXT"],
+    ["SELECT stock_restored FROM orders LIMIT 1", "ALTER TABLE orders ADD COLUMN stock_restored INTEGER NOT NULL DEFAULT 0"],
+    ["SELECT cancel_stage FROM orders LIMIT 1", "ALTER TABLE orders ADD COLUMN cancel_stage TEXT"],
+    ["SELECT prep_status FROM lines LIMIT 1", "ALTER TABLE lines ADD COLUMN prep_status INTEGER NOT NULL DEFAULT 0"],
+    ["SELECT preparing_qty FROM lines LIMIT 1", "ALTER TABLE lines ADD COLUMN preparing_qty INTEGER NOT NULL DEFAULT 0"],
+    ["SELECT prepared_qty FROM lines LIMIT 1", "ALTER TABLE lines ADD COLUMN prepared_qty INTEGER NOT NULL DEFAULT 0"],
+    ["SELECT packed_qty FROM lines LIMIT 1", "ALTER TABLE lines ADD COLUMN packed_qty INTEGER NOT NULL DEFAULT 0"],
+    ["SELECT packed_at FROM packets LIMIT 1", "ALTER TABLE packets ADD COLUMN packed_at TEXT"],
+    ["SELECT packed_by FROM packets LIMIT 1", "ALTER TABLE packets ADD COLUMN packed_by TEXT REFERENCES users(id)"],
   ]) {
-    const name = col.split(" ")[0];
-    if (!lineCols.has(name))
-      await statement(db, `ALTER TABLE lines ADD COLUMN ${col}`).run();
+    try {
+      await one(db, probe);
+    } catch {
+      try {
+        await statement(db, alter).run();
+      } catch {}
+    }
   }
-  const packetCols = new Set(
-    (await all(db, "PRAGMA table_info(packets)")).map((r) => String(r.name)),
-  );
-  for (const col of [
-    "packed_at TEXT",
-    "packed_by TEXT REFERENCES users(id)",
-  ]) {
-    const name = col.split(" ")[0];
-    if (!packetCols.has(name))
-      await statement(db, `ALTER TABLE packets ADD COLUMN ${col}`).run();
-  }
+}
+
+export async function seed(db: D1Database) {
+  await ensureSchemaExtensions(db);
   if (await one(db, "SELECT id FROM seed_versions WHERE id='campus-v1'"))
     return;
   const rows: Record<string, Row[]> = {};

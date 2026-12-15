@@ -22,11 +22,11 @@ CREATE TABLE IF NOT EXISTS menu(id TEXT PRIMARY KEY,vendor_id TEXT NOT NULL REFE
 --> statement-breakpoint
 CREATE TABLE IF NOT EXISTS batches(id TEXT PRIMARY KEY,point_id TEXT NOT NULL REFERENCES points(id),slot_id TEXT NOT NULL REFERENCES slots(id),service_date TEXT NOT NULL,partner_id TEXT NOT NULL REFERENCES users(id),departed INTEGER NOT NULL DEFAULT 0,exception TEXT,rowid BIGSERIAL);
 --> statement-breakpoint
-CREATE TABLE IF NOT EXISTS orders(id TEXT PRIMARY KEY,student_id TEXT NOT NULL REFERENCES users(id),vendor_id TEXT NOT NULL REFERENCES vendors(id),batch_id TEXT NOT NULL REFERENCES batches(id),status INTEGER NOT NULL CHECK(status BETWEEN -1 AND 7),total INTEGER NOT NULL CHECK(total>=0),secret TEXT NOT NULL,request_key TEXT NOT NULL,note TEXT NOT NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL,payment_method TEXT NOT NULL DEFAULT 'pass',payment_status TEXT NOT NULL DEFAULT 'paid',cancelled_by TEXT,cancel_reason TEXT,refund_at TEXT,UNIQUE(student_id,request_key));
+CREATE TABLE IF NOT EXISTS orders(id TEXT PRIMARY KEY,student_id TEXT NOT NULL REFERENCES users(id),vendor_id TEXT NOT NULL REFERENCES vendors(id),batch_id TEXT NOT NULL REFERENCES batches(id),status INTEGER NOT NULL CHECK(status BETWEEN -1 AND 7),total INTEGER NOT NULL CHECK(total>=0),secret TEXT NOT NULL,request_key TEXT NOT NULL,note TEXT NOT NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL,payment_method TEXT NOT NULL DEFAULT 'pass',payment_status TEXT NOT NULL DEFAULT 'paid',cancelled_by TEXT,cancel_reason TEXT,refund_at TEXT,payment_ref TEXT,refund_ref TEXT,refund_requested_at TEXT,stock_restored INTEGER NOT NULL DEFAULT 0,cancel_stage TEXT,UNIQUE(student_id,request_key));
 --> statement-breakpoint
-CREATE TABLE IF NOT EXISTS lines(id TEXT PRIMARY KEY,order_id TEXT NOT NULL REFERENCES orders(id),menu_id TEXT NOT NULL REFERENCES menu(id),name TEXT NOT NULL,price INTEGER NOT NULL,qty INTEGER NOT NULL CHECK(qty>0),prep INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS lines(id TEXT PRIMARY KEY,order_id TEXT NOT NULL REFERENCES orders(id),menu_id TEXT NOT NULL REFERENCES menu(id),name TEXT NOT NULL,price INTEGER NOT NULL,qty INTEGER NOT NULL CHECK(qty>0),prep INTEGER NOT NULL,prep_status INTEGER NOT NULL DEFAULT 0,preparing_qty INTEGER NOT NULL DEFAULT 0,prepared_qty INTEGER NOT NULL DEFAULT 0,packed_qty INTEGER NOT NULL DEFAULT 0);
 --> statement-breakpoint
-CREATE TABLE IF NOT EXISTS packets(code TEXT PRIMARY KEY,line_id TEXT NOT NULL REFERENCES lines(id),verified_at TEXT,verified_by TEXT REFERENCES users(id));
+CREATE TABLE IF NOT EXISTS packets(code TEXT PRIMARY KEY,line_id TEXT NOT NULL REFERENCES lines(id),verified_at TEXT,verified_by TEXT REFERENCES users(id),packed_at TEXT,packed_by TEXT REFERENCES users(id));
 --> statement-breakpoint
 CREATE TABLE IF NOT EXISTS ledger(id TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id),order_id TEXT REFERENCES orders(id),amount INTEGER NOT NULL,balance INTEGER NOT NULL,reason TEXT NOT NULL,at TEXT NOT NULL,UNIQUE(order_id,reason),rowid BIGSERIAL);
 --> statement-breakpoint
@@ -53,6 +53,31 @@ CREATE INDEX IF NOT EXISTS packet_line ON packets(line_id);
 CREATE INDEX IF NOT EXISTS order_student ON orders(student_id,created_at);
 --> statement-breakpoint
 CREATE INDEX IF NOT EXISTS order_vendor ON orders(vendor_id,status);
-
+--> statement-breakpoint
+CREATE TABLE IF NOT EXISTS resolutions(order_id TEXT PRIMARY KEY REFERENCES orders(id),action TEXT NOT NULL,reason TEXT NOT NULL,actor TEXT NOT NULL REFERENCES users(id),at TEXT NOT NULL);
+--> statement-breakpoint
+CREATE TABLE IF NOT EXISTS simulated_payments(request_key TEXT PRIMARY KEY,student_id TEXT NOT NULL REFERENCES users(id),status TEXT NOT NULL,payment_ref TEXT NOT NULL,amount INTEGER NOT NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
+--> statement-breakpoint
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS payment_ref TEXT;
+--> statement-breakpoint
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS refund_ref TEXT;
+--> statement-breakpoint
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS refund_requested_at TEXT;
+--> statement-breakpoint
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS stock_restored INTEGER NOT NULL DEFAULT 0;
+--> statement-breakpoint
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS cancel_stage TEXT;
+--> statement-breakpoint
+ALTER TABLE lines ADD COLUMN IF NOT EXISTS prep_status INTEGER NOT NULL DEFAULT 0;
+--> statement-breakpoint
+ALTER TABLE lines ADD COLUMN IF NOT EXISTS preparing_qty INTEGER NOT NULL DEFAULT 0;
+--> statement-breakpoint
+ALTER TABLE lines ADD COLUMN IF NOT EXISTS prepared_qty INTEGER NOT NULL DEFAULT 0;
+--> statement-breakpoint
+ALTER TABLE lines ADD COLUMN IF NOT EXISTS packed_qty INTEGER NOT NULL DEFAULT 0;
+--> statement-breakpoint
+ALTER TABLE packets ADD COLUMN IF NOT EXISTS packed_at TEXT;
+--> statement-breakpoint
+ALTER TABLE packets ADD COLUMN IF NOT EXISTS packed_by TEXT REFERENCES users(id);
 
 COMMIT;
