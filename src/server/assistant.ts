@@ -623,6 +623,8 @@ export async function recommend(env: Env, u: Row, p: Row) {
         names: [...new Set(c.menu.map((m) => m.name))],
       });
   const intent = llm || initial;
+  // Previously displayed names are exclusions, not requested dish filters.
+  if (more && follow && !initial.dish) intent.dish = "";
   if (initial.vendor) intent.vendor = initial.vendor;
   if (initial.category || initial.vendor) intent.category = initial.category;
   if (initial.minutes !== null) intent.minutes = initial.minutes;
@@ -840,7 +842,7 @@ export async function recommend(env: Env, u: Row, p: Row) {
   }
   const chosen = [...unique, ...rest].slice(0, 4);
   const intro = chosen.length
-    ? (intent.dish && !matches.length
+    ? (intent.dish && !matches.length && !(more || cheaper)
         ? "That dish is unavailable for these settings. These alternatives fit"
         : "These available options fit") +
       " your request for " +
@@ -863,7 +865,7 @@ export async function recommend(env: Env, u: Row, p: Row) {
     message:
       more && !pool.length
         ? "You’ve seen all the matches. Would you like to change the budget or try another dish?"
-        : chosen.length && matches.length
+        : chosen.length && (matches.length || more)
           ? (more ? "Here are more options. " : "") +
             chosen[0].name +
             " at " +
