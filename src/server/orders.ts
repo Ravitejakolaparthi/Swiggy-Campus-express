@@ -41,13 +41,22 @@ export async function checkout(db: D1Database, u: Row, p: Row) {
     Array.isArray(p.items) && p.items.length > 0 && p.items.length <= 30,
     "Choose between one and thirty menu items.",
   );
-  check(
-    !p.replaceOrder,
-    "Placed orders cannot be edited. Cancel the order instead.",
-    400,
-  );
-  const prior: Row | null = null;
-  const returned: Row[] = [];
+  let prior: Row | null = null;
+  let returned: Row[] = [];
+  if (p.replaceOrder) {
+    prior = await one(
+      db,
+      "SELECT o.*,b.partner_id,b.service_date FROM orders o JOIN batches b ON b.id=o.batch_id WHERE o.id=? AND o.student_id=?",
+      str(p.replaceOrder),
+      u.id,
+    );
+    check(
+      prior && prior.status === 0 && prior.service_date >= clock().day,
+      "Only today's confirmed, unprepared orders can be modified.",
+      409,
+    );
+    returned = await all(db, "SELECT * FROM lines WHERE order_id=?", prior.id);
+  }
   const seen = new Set<string>();
   const items: Row[] = [];
   let total = 0,
@@ -61,6 +70,11 @@ export async function checkout(db: D1Database, u: Row, p: Row) {
   });
   const slot = schedule.slot;
   check(slot, "Choose a lunch slot.");
+  check(
+    !schedule.slotExpired,
+    "This lunch slot has closed for today. Choose an upcoming slot.",
+    409,
+  );
   const point = await one(
     db,
     "SELECT p.* FROM points p JOIN buildings b ON p.building_id=b.id WHERE p.id=? AND b.id=? AND b.college_id=?",
@@ -192,7 +206,7 @@ export async function checkout(db: D1Database, u: Row, p: Row) {
   const batch = open?.id || (waves?.n ? base + "-R" + (waves.n + 1) : base);
   if (prior)
     stmts.push(
-      ...refund(db, u, prior, t, "student", "Replaced by updated order"),
+      ...refund(db, u, prior, t, "student", "Replaced by updated order " + id),
     );
   stmts.push(
     q(
@@ -527,13 +541,15 @@ function refund(
     ),
     q(
       db,
-      "UPDATE orders SET status=-1,updated_at=?,payment_status=?,cancelled_by=?,cancel_reason=?,refund_at=?,refund_ref=?,refund_requested_at=?,stock_restored=1,cancel_stage=? WHERE id=?",
+      "UPDATE orders SET status=-1,updated_at=?,payment_status=?,cancelled_by=?,cancel_reason=?,refund_at=?,refund_ref=?,refund_requested_at=?,stock_restored=1,stock_restored_qty=(SELECT coalesce(sum(qty),0) FROM lines WHERE order_id=?),stock_restored_at=?,cancel_stage=? WHERE id=?",
       t,
       refundStatus,
       actor,
       reason,
       refundCompletedAt,
       refundRef,
+      t,
+      id,
       t,
       cancelStage,
       id,
@@ -658,6 +674,29 @@ export async function kitchenStepBatch(db: D1Database, u: Row, p: Row) {
     "Previous-day orders cannot be prepared. Resolve them from Needs Review.",
     409,
   );
+  if (target === 2) {
+    const orderLines = await all(
+      db,
+      `SELECT order_id,qty,preparing_qty,prepared_qty,packed_qty FROM lines WHERE order_id IN (${rows.map(() => "?").join(",")})`,
+      ...rows.map((r) => r.id),
+    );
+    for (const o of rows) {
+      const myLines = orderLines.filter((l) => l.order_id === o.id);
+      const hasLineProgress = myLines.some(
+        (l) => Number(l.packed_qty || 0) > 0 || Number(l.prepared_qty || 0) > 0,
+      );
+      const allPreparedOrPacked = myLines.every(
+        (l) =>
+          Number(l.prepared_qty || 0) + Number(l.packed_qty || 0) >=
+          Number(l.qty),
+      );
+      check(
+        !hasLineProgress || allPreparedOrPacked,
+        "Complete individual dish preparation before marking mixed orders ready.",
+        409,
+      );
+    }
+  }
   const t = now();
   const stmts = [];
   for (const o of rows) {
@@ -1230,13 +1269,15 @@ export async function resolveOverdueOrder(db: D1Database, u: Row, p: Row) {
     ),
     q(
       db,
-      "UPDATE orders SET status=-1,updated_at=?,payment_status=?,cancelled_by=?,cancel_reason=?,refund_at=?,refund_ref=?,refund_requested_at=?,stock_restored=1,cancel_stage=? WHERE id=?",
+      "UPDATE orders SET status=-1,updated_at=?,payment_status=?,cancelled_by=?,cancel_reason=?,refund_at=?,refund_ref=?,refund_requested_at=?,stock_restored=1,stock_restored_qty=(SELECT coalesce(sum(qty),0) FROM lines WHERE order_id=?),stock_restored_at=?,cancel_stage=? WHERE id=?",
       t,
       refundStatus,
       u.id,
       reason,
       refundCompletedAt,
       refundRef,
+      t,
+      o.id,
       t,
       cancelStage,
       o.id,
@@ -1396,15 +1437,10 @@ export async function dishStep(db: D1Database, u: Row, p: Row) {
       }
     } else {
       const fromDone = Math.min(remaining, prepared);
-      const fromPrep = Math.min(remaining - fromDone, preparing);
-      const fromPend = Math.min(remaining - fromDone - fromPrep, pending);
-      const take = fromDone + fromPrep + fromPend;
-      if (take > 0) {
+      if (fromDone > 0) {
         prepared -= fromDone;
-        preparing -= fromPrep;
-        pending -= fromPend;
-        packed += take;
-        delta = take;
+        packed += fromDone;
+        delta = fromDone;
       }
     }
     if (delta === 0) continue;
@@ -1455,7 +1491,9 @@ export async function dishStep(db: D1Database, u: Row, p: Row) {
 
   check(
     movedTotal > 0,
-    "No remaining portions match that preparation stage.",
+    action === "pack"
+      ? "Prepare the required portions before packing."
+      : "No remaining portions match that preparation stage.",
     409,
   );
 
@@ -1563,47 +1601,101 @@ export async function packPacket(db: D1Database, u: Row, p: Row) {
       "This order is no longer open for kitchen packing.",
       409,
     );
-    const stmts = [
+    const byLine: Record<string, Row[]> = {};
+    for (const pk of unpacked) (byLine[pk.line_id] ??= []).push(pk);
+    const toPack: Row[] = [];
+    const lineUpdates: { lineId: string; take: number; row: Row }[] = [];
+    for (const [lineId, pks] of Object.entries(byLine)) {
+      const sample = pks[0];
+      const eligible = Math.min(pks.length, Number(sample.prepared_qty || 0));
+      if (eligible > 0) {
+        toPack.push(...pks.slice(0, eligible));
+        lineUpdates.push({ lineId, take: eligible, row: sample });
+      }
+    }
+    check(
+      toPack.length > 0,
+      "No prepared items are ready to pack yet. Prepare dishes first.",
+      409,
+    );
+    const alreadyPackedCount = packets.length - unpacked.length;
+    const newPackedTotal = alreadyPackedCount + toPack.length;
+    const nextOrderStatus =
+      newPackedTotal >= packets.length ? 2 : Math.max(1, o.status);
+    const stmts: D1PreparedStatement[] = [
       guard(
         db,
         "EXISTS(SELECT 1 FROM orders WHERE id=? AND vendor_id=? AND status IN (0,1))",
         o.id,
         u.vendor_id,
       ),
-      q(
-        db,
-        "UPDATE packets SET packed_at=?,packed_by=? WHERE packed_at IS NULL AND line_id IN (SELECT id FROM lines WHERE order_id=?)",
-        t,
-        u.id,
-        o.id,
-      ),
-      q(
-        db,
-        "UPDATE lines SET preparing_qty=0,prepared_qty=0,packed_qty=qty,prep_status=3 WHERE order_id=?",
-        o.id,
-      ),
-      q(db, "UPDATE orders SET status=2,updated_at=? WHERE id=?", t, o.id),
     ];
-    for (let st = o.status + 1; st <= 2; st++) {
+    for (const pk of toPack) {
       stmts.push(
         q(
           db,
-          "INSERT OR IGNORE INTO events VALUES(?,?,?,?,?)",
-          uid("E"),
-          o.id,
-          st,
+          "UPDATE packets SET packed_at=?,packed_by=? WHERE code=? AND packed_at IS NULL",
           t,
           u.id,
+          pk.code,
         ),
       );
     }
+    for (const upd of lineUpdates) {
+      const r = upd.row;
+      const prepared = Math.max(0, Number(r.prepared_qty || 0) - upd.take);
+      const packed = Math.min(Number(r.qty), Number(r.packed_qty || 0) + upd.take);
+      const preparing = Number(r.preparing_qty || 0);
+      const prepStatus =
+        packed >= Number(r.qty)
+          ? 3
+          : prepared > 0
+            ? 2
+            : preparing > 0
+              ? 1
+              : 0;
+      stmts.push(
+        q(
+          db,
+          "UPDATE lines SET prepared_qty=?,packed_qty=?,prep_status=? WHERE id=?",
+          prepared,
+          packed,
+          prepStatus,
+          upd.lineId,
+        ),
+      );
+    }
+    if (nextOrderStatus > o.status) {
+      stmts.push(
+        q(
+          db,
+          "UPDATE orders SET status=?,updated_at=? WHERE id=?",
+          nextOrderStatus,
+          t,
+          o.id,
+        ),
+      );
+      for (let st = o.status + 1; st <= nextOrderStatus; st++) {
+        stmts.push(
+          q(
+            db,
+            "INSERT OR IGNORE INTO events VALUES(?,?,?,?,?)",
+            uid("E"),
+            o.id,
+            st,
+            t,
+            u.id,
+          ),
+        );
+      }
+    }
     await atomic(db, stmts);
     emitOrderEvent(
-      "order_ready",
+      nextOrderStatus === 2 ? "order_ready" : "kitchen_preparing",
       {
         orderId: o.id,
         batchId: o.batch_id,
-        status: 2,
+        status: nextOrderStatus,
         paymentStatus: o.payment_status,
         eventTime: t,
       },
@@ -1611,9 +1703,9 @@ export async function packPacket(db: D1Database, u: Row, p: Row) {
     );
     return {
       id: o.id,
-      packedCount: packets.length,
+      packedCount: newPackedTotal,
       totalPackets: packets.length,
-      status: 2,
+      status: nextOrderStatus,
     };
   }
 
@@ -1636,12 +1728,15 @@ export async function packPacket(db: D1Database, u: Row, p: Row) {
     "This order is no longer open for kitchen packing.",
     409,
   );
+  check(
+    Number(pk.prepared_qty || 0) > 0,
+    "Prepare this dish before packing its packet.",
+    409,
+  );
 
   const newLinePacked = Number(pk.packed_qty || 0) + 1;
-  let preparing = Number(pk.preparing_qty || 0);
-  let prepared = Number(pk.prepared_qty || 0);
-  if (prepared > 0) prepared -= 1;
-  else if (preparing > 0) preparing -= 1;
+  const preparing = Number(pk.preparing_qty || 0);
+  const prepared = Number(pk.prepared_qty || 0) - 1;
   const lineQty = Number(pk.qty);
   const prepStatus =
     newLinePacked >= lineQty

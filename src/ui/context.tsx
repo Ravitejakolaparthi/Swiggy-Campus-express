@@ -13,13 +13,17 @@ export type Campus = {
   cart: Record<string, number>;
   add: (id: string, qty?: number) => void;
   setQty: (id: string, qty: number) => void;
+  replaceCart: (items: Record<string, number>) => void;
   clear: () => void;
   openCart: () => void;
   page: string;
   busy: boolean;
   feedback: string;
   editing: Data | null;
+  editCart: Record<string, number>;
+  setEditQty: (id: string, qty: number) => void;
   editOrder: (order: Data) => void;
+  discardEdit: () => void;
   kitchen: string;
   openKitchen: (id: string) => void;
 };

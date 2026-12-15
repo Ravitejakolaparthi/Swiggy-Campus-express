@@ -65,7 +65,8 @@ test("Shared campus lunch workflow", async (t) => {
     return DB;
   }
   const users = {};
-  async function call(path, role, body, clockIso) {
+  const defaultClock = "2026-12-15T06:00:00.000Z"; // 11:30 AM IST (pre-cutoff for early/lunch/late/evening)
+  async function call(path, role, body, clockIso = defaultClock) {
     const headers = {
       "content-type": "application/json",
       cookie: users[role] || "",
@@ -76,7 +77,7 @@ test("Shared campus lunch workflow", async (t) => {
         headers,
         body: body ? JSON.stringify(body) : undefined,
       }),
-      clockIso ? { DB, CLOCK: clockIso } : { DB },
+      { DB, CLOCK: clockIso },
     );
     const data = await response.json();
     return {
@@ -442,7 +443,7 @@ test("Shared campus lunch workflow", async (t) => {
     },
   );
   await t.test(
-    "Placed orders cannot be edited via replaceOrder",
+    "Safe order modification via replaceOrder updates order/stock/pass atomically and preserves original on failure",
     async () => {
       const before = (await view("student")).pass.balance;
       const x = await ok("student/checkout", "student", {
@@ -451,7 +452,21 @@ test("Shared campus lunch workflow", async (t) => {
         total: 75,
         requestKey: randomUUID(),
       });
-      const editAttempt = await call("student/checkout", "student", {
+      // Failed modification (insufficient balance / bad price) must preserve original order & balance
+      const badEdit = await call("student/checkout", "student", {
+        ...form,
+        replaceOrder: x.id,
+        items: [{ id: "meals", qty: 2 }],
+        total: 999,
+        requestKey: randomUUID(),
+      });
+      assert.equal(badEdit.status, 409);
+      assert.equal(
+        (await view("student")).orders.find((o) => o.id === x.id).status,
+        0,
+      );
+      // Successful modification (₹75 -> ₹170)
+      const goodEdit = await ok("student/checkout", "student", {
         ...form,
         replaceOrder: x.id,
         items: [{ id: "meals", qty: 2 }],
@@ -460,13 +475,22 @@ test("Shared campus lunch workflow", async (t) => {
         point: "bill-gates-p",
         requestKey: randomUUID(),
       });
-      assert.equal(editAttempt.status, 400);
-      assert.equal(
-        (await view("student")).orders.find((o) => o.id === x.id).status,
-        0,
-      );
-      await ok("student/cancel", "student", { order: x.id });
+      const sAfter = await view("student");
+      assert.equal(sAfter.orders.find((o) => o.id === x.id).status, -1);
+      assert.equal(sAfter.orders.find((o) => o.id === goodEdit.id).status, 0);
+      assert.equal(sAfter.pass.balance, before - 170);
+      await ok("student/cancel", "student", { order: goodEdit.id });
       assert.equal((await view("student")).pass.balance, before);
+
+      // Expired slot cutoff enforcement (11:30 AM IST -> morning slot cutoff 10:10 AM is expired)
+      const expiredAttempt = await call("student/checkout", "student", {
+        ...form,
+        slot: "morning",
+        items: [{ id: "rice", qty: 1 }],
+        total: 75,
+        requestKey: randomUUID(),
+      });
+      assert.equal(expiredAttempt.status, 409);
     },
   );
   await t.test("Collected Dosa earns exactly one ₹5 reward", async () => {
@@ -861,18 +885,20 @@ test("Shared campus lunch workflow", async (t) => {
   await t.test(
     "IST midnight boundary, cross-day handover, and separate event timestamps",
     async () => {
+      const preCutoffEvening = "2026-12-20T10:20:00.000Z"; // 2026-12-20 15:50:00 IST (before evening cutoff 15:55)
       const beforeMidnight = "2026-12-20T18:29:30.000Z"; // 2026-12-20 23:59:30 IST
       const atMidnight = "2026-12-20T18:30:00.000Z"; // 2026-12-21 00:00:00 IST
-      const afterMidnightPrep = "2026-12-20T18:31:00.000Z"; // 2026-12-21 00:01:00 IST
       const afterMidnightHandover = "2026-12-20T18:35:00.000Z"; // 2026-12-21 00:05:00 IST
       const afterMidnightCancel = "2026-12-20T18:36:00.000Z"; // 2026-12-21 00:06:00 IST
 
       const catBefore = await ok("catalog", null, null, beforeMidnight);
       assert.equal(catBefore.today, "2026-12-20");
+      assert.equal(catBefore.allSlotsClosed, true);
       assert(catBefore.slots.every((s) => s.date === "2026-12-20"));
 
       const catMidnight = await ok("catalog", null, null, atMidnight);
       assert.equal(catMidnight.today, "2026-12-21");
+      assert.equal(catMidnight.allSlotsClosed, false);
       assert(catMidnight.slots.every((s) => s.date === "2026-12-21"));
 
       const crossOrder = await ok(
@@ -886,7 +912,7 @@ test("Shared campus lunch workflow", async (t) => {
           total: 75,
           requestKey: randomUUID(),
         },
-        beforeMidnight,
+        preCutoffEvening,
       );
       const cancelLaterOrder = await ok(
         "student/checkout",
@@ -899,7 +925,7 @@ test("Shared campus lunch workflow", async (t) => {
           total: 75,
           requestKey: randomUUID(),
         },
-        "2026-12-20T18:29:45.000Z",
+        "2026-12-20T08:00:00.000Z",
       );
 
       const beforeMidnightPrep = "2026-12-20T18:29:40.000Z";
@@ -947,14 +973,14 @@ test("Shared campus lunch workflow", async (t) => {
       );
       const delivered = sView.orders.find((o) => o.id === crossOrder.id);
       assert.equal(delivered.service_date, "2026-12-20");
-      assert.equal(delivered.placed_at, beforeMidnight);
-      assert.equal(delivered.created_at, beforeMidnight);
+      assert.equal(delivered.placed_at, preCutoffEvening);
+      assert.equal(delivered.created_at, preCutoffEvening);
       assert.equal(delivered.handover_at, afterMidnightHandover);
       assert.equal(delivered.cancelled_at, null);
 
       const cancelled = sView.orders.find((o) => o.id === cancelLaterOrder.id);
       assert.equal(cancelled.service_date, "2026-12-20");
-      assert.equal(cancelled.placed_at, "2026-12-20T18:29:45.000Z");
+      assert.equal(cancelled.placed_at, "2026-12-20T08:00:00.000Z");
       assert.equal(cancelled.cancelled_at, afterMidnightCancel);
       assert.equal(cancelled.handover_at, null);
 

@@ -236,7 +236,7 @@ export function Kitchen() {
       (o) =>
         (isPastDate
           ? o.status === 7 || o.status === -1
-          : o.status >= 0 && o.status < 7 && !o.overdue) &&
+          : o.status >= 0 && o.status < 3 && !o.overdue) &&
         (slot === "all" || o.slot_id === slot) &&
         (building === "all" || o.building_id === building) &&
         (day === "active" || o.service_date === day),
@@ -1003,7 +1003,16 @@ export function Kitchen() {
                   <small>
                     Cancelled by: <strong>{o.cancelled_by || "system"}</strong>{" "}
                     · Reason: {o.cancel_reason || "Cancelled"} · Stock
-                    restored: <strong>{o.stock_restored ? "Yes" : "No"}</strong>{" "}
+                    restoration:{" "}
+                    <strong>
+                      {o.stockRestoration?.label ||
+                        (o.stock_restored
+                          ? "Restored"
+                          : "Unknown historical status")}
+                    </strong>
+                    {o.stockRestoration?.qty
+                      ? ` (${o.stockRestoration.qty} portions)`
+                      : ""}{" "}
                     · Stage: {o.cancel_stage || "Order Confirmed"}
                   </small>
                   <small>
