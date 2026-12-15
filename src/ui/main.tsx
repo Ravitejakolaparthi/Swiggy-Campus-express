@@ -3,7 +3,7 @@ import { createRoot } from "react-dom/client";
 import { CheckCircle2, ShoppingBag, X, RefreshCcw } from "lucide-react";
 import { Context } from "./context";
 import { api } from "./api";
-import { Header, Footer, Login } from "./common";
+import { Header, Footer, Login, Modal } from "./common";
 import { Hero, Menu, How, Kitchens, Recommendations } from "./Discover";
 import { Profile, Pass, Checkout, Orders, Assistant } from "./Student";
 import { Kitchen } from "./Kitchen";
@@ -28,6 +28,8 @@ function App() {
     [dialog, D] = useState(""),
     [cartOpen, A] = useState(false),
     [cart, Q] = useState<Record<string, number>>({}),
+    [editCart, EQ] = useState<Record<string, number>>({}),
+    [switchPrompt, SW] = useState<Data | null>(null),
     [alert, E] = useState(""),
     [failure, F] = useState(""),
     [busy, B] = useState(false),
@@ -266,6 +268,27 @@ function App() {
       return next;
     });
   }
+  function setEditQty(id: string, qty: number) {
+    const m = cat!.menu.find((m: Data) => m.id === id);
+    if (
+      !m ||
+      qty >
+        Math.min(
+          m.stock +
+            (editing?.lines.find((l: Data) => l.menu_id === id)?.qty || 0),
+          30,
+        ) ||
+      qty < 0
+    ) {
+      toast("That quantity is unavailable.");
+      return;
+    }
+    EQ((old) => {
+      const next = { ...old, [id]: qty };
+      if (qty === 0) delete next[id];
+      return next;
+    });
+  }
   function add(id: string, qty = 1) {
     if (!user) {
       pendingItem.current = { id, qty };
@@ -281,15 +304,26 @@ function App() {
       toast("This dish is unavailable.");
       return;
     }
+    const currentEntries = Object.entries(cart)
+      .map(([cid, cqty]) => ({
+        m: cat!.menu.find((d: Data) => d.id === cid),
+        qty: cqty,
+      }))
+      .filter((x) => x.m && x.qty > 0);
     if (
-      Object.keys(cart).some(
-        (k) =>
-          cat!.menu.find((d: Data) => d.id === k)?.vendor_id !== m.vendor_id,
-      )
+      currentEntries.length > 0 &&
+      currentEntries.some((x) => x.m.vendor_id !== m.vendor_id)
     ) {
-      toast(
-        "Each kitchen packs a separate order. Check out your current bag first.",
-      );
+      SW({
+        item: m,
+        qty,
+        currentVendor: currentEntries[0].m.vendor,
+        currentItems: currentEntries,
+        currentTotal: currentEntries.reduce(
+          (a, x) => a + x.m.price * x.qty,
+          0,
+        ),
+      });
       return;
     }
     setQty(id, (cart[id] || 0) + qty);
@@ -308,19 +342,28 @@ function App() {
     cart,
     add,
     setQty,
+    replaceCart: (items: Record<string, number>) => {
+      Q(items);
+    },
     clear: () => {
       Q({});
-      edit(null);
     },
     openCart: () => A(true),
     page,
     busy,
     feedback: alert,
     editing,
+    editCart,
+    setEditQty,
     editOrder: (order: Data) => {
       edit(order);
-      Q(Object.fromEntries(order.lines.map((l: Data) => [l.menu_id, l.qty])));
+      EQ(Object.fromEntries(order.lines.map((l: Data) => [l.menu_id, l.qty])));
       A(true);
+    },
+    discardEdit: () => {
+      edit(null);
+      EQ({});
+      A(false);
     },
     kitchen,
     openKitchen,
@@ -434,7 +477,81 @@ function App() {
       )}
       {cartOpen && user?.role === "student" && (
         <Checkout close={() => A(false)} />
-      )}{" "}
+      )}
+      {switchPrompt && (
+        <Modal
+          title="Replace current bag?"
+          close={() => SW(null)}
+        >
+          <p>
+            Each order is packed by one canteen. Your current bag has items from{" "}
+            <strong>{switchPrompt.currentVendor}</strong>.
+          </p>
+          <div className="summary">
+            <span>
+              Current canteen<b>{switchPrompt.currentVendor}</b>
+            </span>
+            <span>
+              Current items
+              <b>
+                {switchPrompt.currentItems
+                  .map((x: Data) => `${x.qty} × ${x.m.name}`)
+                  .join(", ")}
+              </b>
+            </span>
+            <span>
+              Current total<b>{rupees(switchPrompt.currentTotal)}</b>
+            </span>
+            <span>
+              New canteen<b>{switchPrompt.item.vendor}</b>
+            </span>
+            <span>
+              New item
+              <b>
+                {switchPrompt.qty} × {switchPrompt.item.name}
+              </b>
+            </span>
+          </div>
+          <div className="actions">
+            <button
+              type="button"
+              className="btn outline"
+              onClick={() => SW(null)}
+            >
+              Keep current bag
+            </button>
+            <button
+              type="button"
+              className="btn dark"
+              onClick={() => {
+                SW(null);
+                A(true);
+              }}
+            >
+              View current bag
+            </button>
+            <button
+              type="button"
+              className="btn primary"
+              onClick={() => {
+                const latest = cat?.menu.find(
+                  (m: Data) => m.id === switchPrompt.item.id,
+                );
+                if (!latest?.enabled || latest.stock < switchPrompt.qty) {
+                  toast("This dish is no longer available.");
+                  SW(null);
+                  return;
+                }
+                Q({ [latest.id]: switchPrompt.qty });
+                SW(null);
+                toast(`Started a new bag from ${latest.vendor}.`);
+              }}
+            >
+              Start a new bag
+            </button>
+          </div>
+        </Modal>
+      )}
       {!!n && !cartOpen && user?.role === "student" && (
         <button className="floating-cart" onClick={() => A(true)}>
           <ShoppingBag size={18} />

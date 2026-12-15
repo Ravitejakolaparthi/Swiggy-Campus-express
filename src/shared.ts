@@ -96,14 +96,85 @@ export function resolveOrderSchedule<
   requestedDate?: string;
   at?: Date | string | number;
 }) {
-  const serviceDate = campusDay(options.at);
+  const c = campusClock(options.at);
+  const serviceDate = c.day;
+  const isSlotExpired = (s: T) =>
+    s.cutoff !== undefined && s.cutoff !== null
+      ? c.minute >= Number(s.cutoff)
+      : false;
+  const sorted = [...options.slots].sort(
+    (a, b) => Number(a.start_min || 0) - Number(b.start_min || 0),
+  );
+  const nextEligibleSlot = sorted.find((s) => !isSlotExpired(s)) || null;
   const slot = options.slotId
     ? options.slots.find((s) => s.id === options.slotId) || null
     : null;
+  const slotExpired = slot ? isSlotExpired(slot) : false;
   const dateMatches =
     options.requestedDate === undefined ||
     options.requestedDate === serviceDate;
-  return { serviceDate, slot, dateMatches };
+  return {
+    serviceDate,
+    minute: c.minute,
+    slot,
+    slotExpired,
+    nextEligibleSlot,
+    allClosed: !nextEligibleSlot,
+    dateMatches,
+  };
+}
+
+export type StockRestorationStatus =
+  | "restored"
+  | "not_restored"
+  | "pending"
+  | "unknown";
+
+export function getStockRestorationInfo(o: {
+  status: number;
+  stock_restored?: number | null;
+  stock_restored_qty?: number | null;
+  stock_restored_at?: string | null;
+}): {
+  status: StockRestorationStatus;
+  label: string;
+  qty: number;
+  at: string | null;
+} {
+  if (o.status !== -1) {
+    return { status: "not_restored", label: "Not applicable", qty: 0, at: null };
+  }
+  const flag = Number(o.stock_restored || 0);
+  if (flag === 1) {
+    return {
+      status: "restored",
+      label: "Restored",
+      qty: Number(o.stock_restored_qty || 0),
+      at: o.stock_restored_at || null,
+    };
+  }
+  if (flag === 2) {
+    return {
+      status: "not_restored",
+      label: "Not restored",
+      qty: 0,
+      at: null,
+    };
+  }
+  if (flag === 3) {
+    return {
+      status: "pending",
+      label: "Pending",
+      qty: 0,
+      at: null,
+    };
+  }
+  return {
+    status: "unknown",
+    label: "Unknown historical status",
+    qty: 0,
+    at: null,
+  };
 }
 
 export type OrderBucket =

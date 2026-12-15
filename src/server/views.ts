@@ -2,6 +2,7 @@ import { all, one, clock, serverNow, type Row } from "./db";
 import {
   classifyOrder,
   computePrepPriority,
+  getStockRestorationInfo,
   resolveOrderSchedule,
 } from "../shared";
 import { getLiveLocation } from "./realtime";
@@ -16,15 +17,24 @@ export async function catalog(db: D1Database) {
       "SELECT * FROM colleges",
     ].map((q) => all(db, q)),
   );
-  const { serviceDate } = resolveOrderSchedule({ slots, at: serverNow() });
+  const { serviceDate, minute, nextEligibleSlot, allClosed } =
+    resolveOrderSchedule({ slots, at: serverNow() });
   return {
     menu,
     vendors,
     buildings,
     points,
-    slots: slots.map((s): Row => ({ ...s, date: serviceDate })),
+    slots: slots.map(
+      (s): Row => ({
+        ...s,
+        date: serviceDate,
+        expired: minute >= Number(s.cutoff),
+      }),
+    ),
     colleges,
     today: serviceDate,
+    nextSlotId: nextEligibleSlot?.id || null,
+    allSlotsClosed: allClosed,
   };
 }
 const joins =
@@ -41,7 +51,7 @@ export async function orderView(db: D1Database, role: string, u: Row) {
   const [orders, lines, packets, events, resolutions] = await Promise.all([
     all(
       db,
-      "SELECT o.id,o.status,o.total,o.note,o.payment_method,o.payment_status,o.payment_ref,o.refund_ref,o.refund_requested_at,o.stock_restored,o.cancel_stage,o.cancelled_by,o.cancel_reason,o.refund_at,o.created_at,o.updated_at,o.batch_id,o.vendor_id,o.student_id AS reference,b.service_date,b.slot_id,b.exception,b.departed,p.id point_id,g.id building_id,g.name building,p.name point,s.label slot,s.start_min,v.name vendor,v.route" +
+      "SELECT o.id,o.status,o.total,o.note,o.payment_method,o.payment_status,o.payment_ref,o.refund_ref,o.refund_requested_at,o.stock_restored,o.stock_restored_qty,o.stock_restored_at,o.cancel_stage,o.cancelled_by,o.cancel_reason,o.refund_at,o.created_at,o.updated_at,o.batch_id,o.vendor_id,o.student_id AS reference,b.service_date,b.slot_id,b.exception,b.departed,p.id point_id,g.id building_id,g.name building,p.name point,s.label slot,s.start_min,v.name vendor,v.route" +
         (isStudent ? ",o.secret" : "") +
         joins +
         "WHERE " +
@@ -134,6 +144,12 @@ export async function orderView(db: D1Database, role: string, u: Row) {
       handover_at,
       cancelled_at,
       resolution: resolutions.find((r) => r.order_id === o.id) || null,
+      stockRestoration: getStockRestorationInfo({
+        status: Number(o.status),
+        stock_restored: o.stock_restored,
+        stock_restored_qty: o.stock_restored_qty,
+        stock_restored_at: o.stock_restored_at,
+      }),
       priority,
       ...classification,
     };
@@ -191,6 +207,9 @@ export async function studentView(db: D1Database, u: Row) {
     notifications,
     tickets,
     firstPassClaimed: Boolean(claimed),
+    activeCount: orders.filter((o) => o.status >= 0 && o.status < 7 && !o.overdue)
+      .length,
+    needsReviewCount: orders.filter((o) => o.overdue).length,
   };
 }
 export async function kitchenView(db: D1Database, u: Row) {

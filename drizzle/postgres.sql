@@ -22,7 +22,7 @@ CREATE TABLE IF NOT EXISTS menu(id TEXT PRIMARY KEY,vendor_id TEXT NOT NULL REFE
 --> statement-breakpoint
 CREATE TABLE IF NOT EXISTS batches(id TEXT PRIMARY KEY,point_id TEXT NOT NULL REFERENCES points(id),slot_id TEXT NOT NULL REFERENCES slots(id),service_date TEXT NOT NULL,partner_id TEXT NOT NULL REFERENCES users(id),departed INTEGER NOT NULL DEFAULT 0,exception TEXT,rowid BIGSERIAL);
 --> statement-breakpoint
-CREATE TABLE IF NOT EXISTS orders(id TEXT PRIMARY KEY,student_id TEXT NOT NULL REFERENCES users(id),vendor_id TEXT NOT NULL REFERENCES vendors(id),batch_id TEXT NOT NULL REFERENCES batches(id),status INTEGER NOT NULL CHECK(status BETWEEN -1 AND 7),total INTEGER NOT NULL CHECK(total>=0),secret TEXT NOT NULL,request_key TEXT NOT NULL,note TEXT NOT NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL,payment_method TEXT NOT NULL DEFAULT 'pass',payment_status TEXT NOT NULL DEFAULT 'paid',cancelled_by TEXT,cancel_reason TEXT,refund_at TEXT,payment_ref TEXT,refund_ref TEXT,refund_requested_at TEXT,stock_restored INTEGER NOT NULL DEFAULT 0,cancel_stage TEXT,UNIQUE(student_id,request_key));
+CREATE TABLE IF NOT EXISTS orders(id TEXT PRIMARY KEY,student_id TEXT NOT NULL REFERENCES users(id),vendor_id TEXT NOT NULL REFERENCES vendors(id),batch_id TEXT NOT NULL REFERENCES batches(id),status INTEGER NOT NULL CHECK(status BETWEEN -1 AND 7),total INTEGER NOT NULL CHECK(total>=0),secret TEXT NOT NULL,request_key TEXT NOT NULL,note TEXT NOT NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL,payment_method TEXT NOT NULL DEFAULT 'pass',payment_status TEXT NOT NULL DEFAULT 'paid',cancelled_by TEXT,cancel_reason TEXT,refund_at TEXT,payment_ref TEXT,refund_ref TEXT,refund_requested_at TEXT,stock_restored INTEGER NOT NULL DEFAULT 0,stock_restored_qty INTEGER NOT NULL DEFAULT 0,stock_restored_at TEXT,cancel_stage TEXT,UNIQUE(student_id,request_key));
 --> statement-breakpoint
 CREATE TABLE IF NOT EXISTS lines(id TEXT PRIMARY KEY,order_id TEXT NOT NULL REFERENCES orders(id),menu_id TEXT NOT NULL REFERENCES menu(id),name TEXT NOT NULL,price INTEGER NOT NULL,qty INTEGER NOT NULL CHECK(qty>0),prep INTEGER NOT NULL,prep_status INTEGER NOT NULL DEFAULT 0,preparing_qty INTEGER NOT NULL DEFAULT 0,prepared_qty INTEGER NOT NULL DEFAULT 0,packed_qty INTEGER NOT NULL DEFAULT 0);
 --> statement-breakpoint
@@ -65,6 +65,10 @@ ALTER TABLE orders ADD COLUMN IF NOT EXISTS refund_ref TEXT;
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS refund_requested_at TEXT;
 --> statement-breakpoint
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS stock_restored INTEGER NOT NULL DEFAULT 0;
+--> statement-breakpoint
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS stock_restored_qty INTEGER NOT NULL DEFAULT 0;
+--> statement-breakpoint
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS stock_restored_at TEXT;
 --> statement-breakpoint
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS cancel_stage TEXT;
 --> statement-breakpoint

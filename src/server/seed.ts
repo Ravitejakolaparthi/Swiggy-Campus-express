@@ -1060,6 +1060,8 @@ async function ensureSchemaExtensions(db: D1Database) {
     ["SELECT refund_ref FROM orders LIMIT 1", "ALTER TABLE orders ADD COLUMN refund_ref TEXT"],
     ["SELECT refund_requested_at FROM orders LIMIT 1", "ALTER TABLE orders ADD COLUMN refund_requested_at TEXT"],
     ["SELECT stock_restored FROM orders LIMIT 1", "ALTER TABLE orders ADD COLUMN stock_restored INTEGER NOT NULL DEFAULT 0"],
+    ["SELECT stock_restored_qty FROM orders LIMIT 1", "ALTER TABLE orders ADD COLUMN stock_restored_qty INTEGER NOT NULL DEFAULT 0"],
+    ["SELECT stock_restored_at FROM orders LIMIT 1", "ALTER TABLE orders ADD COLUMN stock_restored_at TEXT"],
     ["SELECT cancel_stage FROM orders LIMIT 1", "ALTER TABLE orders ADD COLUMN cancel_stage TEXT"],
     ["SELECT prep_status FROM lines LIMIT 1", "ALTER TABLE lines ADD COLUMN prep_status INTEGER NOT NULL DEFAULT 0"],
     ["SELECT preparing_qty FROM lines LIMIT 1", "ALTER TABLE lines ADD COLUMN preparing_qty INTEGER NOT NULL DEFAULT 0"],

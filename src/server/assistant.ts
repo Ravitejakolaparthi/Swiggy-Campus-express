@@ -782,7 +782,7 @@ export async function recommend(env: Env, u: Row, p: Row) {
   if (intent.topic === "orders") {
     const recentOrders = await all(
       env.DB,
-      "SELECT o.id,o.status,o.payment_status,v.name vendor,g.name building,s.label slot FROM orders o JOIN vendors v ON v.id=o.vendor_id JOIN batches b ON b.id=o.batch_id JOIN points p ON p.id=b.point_id JOIN buildings g ON g.id=p.building_id JOIN slots s ON s.id=b.slot_id WHERE o.student_id=? ORDER BY CASE WHEN o.status BETWEEN 0 AND 6 THEN 0 ELSE 1 END, o.created_at DESC LIMIT 4",
+      "SELECT o.id,o.status,o.payment_status,v.name vendor,g.name building,s.label slot FROM orders o JOIN vendors v ON v.id=o.vendor_id JOIN batches b ON b.id=o.batch_id JOIN points p ON p.id=b.point_id JOIN buildings g ON g.id=p.building_id JOIN slots s ON s.id=b.slot_id WHERE o.student_id=? ORDER BY CASE WHEN o.status BETWEEN 0 AND 6 THEN 0 ELSE 1 END, o.created_at DESC LIMIT 10",
       u.id,
     );
     const active = recentOrders.filter((o) => o.status >= 0 && o.status < 7);
@@ -832,7 +832,7 @@ export async function recommend(env: Env, u: Row, p: Row) {
       message: /refund/.test(t)
         ? "Campus Pass refunds are immediate. Online payments show Demo refund pending."
         : /edit|change/.test(t)
-          ? "Placed orders cannot be edited. If still confirmed, cancel and reorder."
+          ? "Today's confirmed, unprepared orders can be modified or cancelled in My orders before preparation starts."
           : "Open My orders and choose Cancel order before preparation starts.",
       building: building.id,
       point: point.id,

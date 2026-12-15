@@ -32,7 +32,13 @@ import {
   MealCard,
   Stat,
 } from "./common";
-import { paymentStatusLabel, rupees, stages, type Data } from "../shared";
+import {
+  paymentStatusLabel,
+  resolveOrderSchedule,
+  rupees,
+  stages,
+  type Data,
+} from "../shared";
 export function Profile() {
   const c = useCampus(),
     u = c.user!;
@@ -42,7 +48,9 @@ export function Profile() {
   const [building, B] = useState(b.id),
     [slot, S] = useState(s.id);
   const active =
-    c.overview.orders?.filter((o: Data) => o.status >= 0 && o.status < 7) || [];
+    c.overview.orders?.filter(
+      (o: Data) => o.status >= 0 && o.status < 7 && !o.overdue,
+    ) || [];
   const [alerts, setAlerts] = useState(
     typeof Notification !== "undefined"
       ? Notification.permission
@@ -73,7 +81,7 @@ export function Profile() {
         </span>
         <button onClick={() => c.go("pass")}>
           <Ticket />
-          Student Pass {rupees(c.overview.pass?.balance || 0)}
+          Campus Pass {rupees(c.overview.pass?.balance || 0)}
         </button>
         <button onClick={() => c.go("orders")}>
           <ShoppingBag />
@@ -124,8 +132,11 @@ export function Profile() {
             Lunch break
             <select value={slot} onChange={(e) => S(e.target.value)}>
               {c.catalog.slots.map((s: Data) => (
-                <option value={s.id} key={s.id}>
-                  {s.label}
+                <option value={s.id} key={s.id} disabled={s.expired}>
+                  {s.label} ·{" "}
+                  {s.expired
+                    ? `Closed (${formatTime(s.cutoff)})`
+                    : `Order by ${formatTime(s.cutoff)}`}
                 </option>
               ))}
             </select>
@@ -516,10 +527,17 @@ export function Pass() {
 }
 export function Checkout({ close }: { close: () => void }) {
   const c = useCampus();
+  const initialSlot = (() => {
+    const preferred =
+      c.editing?.slot_id || c.user?.slot_id || c.catalog.nextSlotId || "lunch";
+    const found = c.catalog.slots.find((r: Data) => r.id === preferred);
+    if (found && !found.expired) return found.id;
+    return c.catalog.nextSlotId || preferred;
+  })();
   const [building, B] = useState(
       c.editing?.building_id || c.user?.building_id || "cotton",
     ),
-    [slot, S] = useState(c.editing?.slot_id || c.user?.slot_id || "lunch"),
+    [slot, S] = useState(initialSlot),
     [point, P] = useState(""),
     [note, N] = useState(c.editing?.note || ""),
     [paymentMethod, PM] = useState<"pass" | "online">(
@@ -530,7 +548,9 @@ export function Checkout({ close }: { close: () => void }) {
     [err, E] = useState(""),
     [sending, F] = useState(false);
   const key = useRef(crypto.randomUUID());
-  const lines = Object.entries(c.cart)
+  const activeBag = c.editing ? c.editCart : c.cart;
+  const updateQty = c.editing ? c.setEditQty : c.setQty;
+  const lines = Object.entries(activeBag)
     .map(([id, qty]) => ({
       m: c.catalog.menu.find((m: Data) => m.id === id),
       qty,
@@ -540,26 +560,48 @@ export function Checkout({ close }: { close: () => void }) {
     points = c.catalog.points.filter((p: Data) => p.building_id === building),
     pick = points.find((p: Data) => p.id === point) || points[0],
     s = c.catalog.slots.find((s: Data) => s.id === slot),
+    liveSchedule = resolveOrderSchedule({
+      slots: c.catalog.slots || [],
+      slotId: slot,
+    }),
+    slotExpired = liveSchedule.slotExpired || Boolean(s?.expired),
+    allSlotsClosed = liveSchedule.allClosed || Boolean(c.catalog.allSlotsClosed),
     refundCredit =
-      c.editing && c.editing.payment_method !== "online" ? c.editing.total : 0,
-    balance = (c.overview.pass?.balance || 0) + refundCredit;
+      c.editing && c.editing.payment_method !== "online"
+        ? c.editing.total
+        : 0,
+    balance = (c.overview.pass?.balance || 0) + refundCredit,
+    extraPayable = c.editing ? Math.max(0, total - c.editing.total) : total,
+    editRefundAmount = c.editing ? Math.max(0, c.editing.total - total) : 0;
   return (
     <Modal
-      title={c.editing ? "Change your lunch order" : "Review your lunch order"}
+      title={
+        c.editing ? `Modify order ${c.editing.id}` : "Review your lunch order"
+      }
       close={() => {
         if (!sending) close();
       }}
     >
       {c.editing && (
-        <button
-          className="text-btn"
-          onClick={() => {
-            c.clear();
-            close();
-          }}
-        >
-          Discard changes
-        </button>
+        <div className="actions">
+          <button
+            type="button"
+            className="btn outline small"
+            onClick={() => E("")}
+          >
+            Keep editing
+          </button>
+          <button
+            type="button"
+            className="text-btn"
+            onClick={() => {
+              c.discardEdit();
+              c.toast("Order changes discarded. Your new bag is untouched.");
+            }}
+          >
+            Discard changes
+          </button>
+        </div>
       )}
       {!lines.length ? (
         <Empty>Your bag is empty. Add a meal to start.</Empty>
@@ -576,14 +618,14 @@ export function Checkout({ close }: { close: () => void }) {
               <div className="stepper">
                 <button
                   aria-label="Decrease quantity"
-                  onClick={() => c.setQty(m.id, qty - 1)}
+                  onClick={() => updateQty(m.id, qty - 1)}
                 >
                   <Minus size={14} />
                 </button>
                 {qty}
                 <button
                   aria-label="Increase quantity"
-                  onClick={() => c.add(m.id)}
+                  onClick={() => updateQty(m.id, qty + 1)}
                 >
                   <Plus size={14} />
                 </button>
@@ -618,8 +660,11 @@ export function Checkout({ close }: { close: () => void }) {
               Lunch slot
               <select value={slot} onChange={(e) => S(e.target.value)}>
                 {c.catalog.slots.map((s: Data) => (
-                  <option value={s.id} key={s.id}>
-                    {s.label}
+                  <option value={s.id} key={s.id} disabled={s.expired}>
+                    {s.label} ·{" "}
+                    {s.expired
+                      ? `Closed (${formatTime(s.cutoff)})`
+                      : `Order by ${formatTime(s.cutoff)}`}
                   </option>
                 ))}
               </select>
@@ -635,10 +680,21 @@ export function Checkout({ close }: { close: () => void }) {
               </select>
             </label>
           </div>
-          <p className="notice">
-            <Clock3 size={16} /> {niceDate(s.date)} · Order by{" "}
-            {formatTime(s.cutoff)} IST. Collect at {formatTime(s.start_min)}.
-          </p>
+          {allSlotsClosed ? (
+            <p className="error" role="alert">
+              All preorder slots for today have closed.
+            </p>
+          ) : slotExpired ? (
+            <p className="error" role="alert">
+              Selected slot closed at {formatTime(s.cutoff)} IST. Choose an
+              upcoming slot.
+            </p>
+          ) : (
+            <p className="notice">
+              <Clock3 size={16} /> {niceDate(s.date)} · Order by{" "}
+              {formatTime(s.cutoff)} IST. Collect at {formatTime(s.start_min)}.
+            </p>
+          )}
           <label>
             Food request (optional)
             <input
@@ -689,17 +745,42 @@ export function Checkout({ close }: { close: () => void }) {
                 </b>
               </span>
             )}
-            {c.editing && c.editing.payment_method !== "online" && (
-              <span>
-                Original payment refunded to pass on confirmation
-                <b>+{rupees(c.editing.total)}</b>
-              </span>
-            )}
-            {c.editing && c.editing.payment_method === "online" && (
-              <span>
-                Original online payment refunded on confirmation
-                <b>+{rupees(c.editing.total)}</b>
-              </span>
+            {c.editing && (
+              <>
+                <span>
+                  Original order ID<b className="ref">{c.editing.id}</b>
+                </span>
+                <span>
+                  Original items
+                  <b>
+                    {c.editing.lines
+                      .map((l: Data) => `${l.qty} × ${l.name}`)
+                      .join(", ")}
+                  </b>
+                </span>
+                <span>
+                  Updated items
+                  <b>
+                    {lines.map((l) => `${l.qty} × ${l.m.name}`).join(", ")}
+                  </b>
+                </span>
+                <span>
+                  Original payment<b>{rupees(c.editing.total)}</b>
+                </span>
+                <span>
+                  Updated payment<b>{rupees(total)}</b>
+                </span>
+                {extraPayable > 0 && (
+                  <span>
+                    Additional amount payable<b>{rupees(extraPayable)}</b>
+                  </span>
+                )}
+                {editRefundAmount > 0 && (
+                  <span>
+                    Refund amount<b>{rupees(editRefundAmount)}</b>
+                  </span>
+                )}
+              </>
             )}
             {paymentMethod === "pass" ? (
               <>
@@ -791,10 +872,25 @@ export function Checkout({ close }: { close: () => void }) {
             </div>
           )}
           <button
-            disabled={sending || (paymentMethod === "pass" && total > balance)}
+            disabled={
+              sending ||
+              slotExpired ||
+              allSlotsClosed ||
+              (paymentMethod === "pass" && total > balance)
+            }
             className="btn primary full"
             onClick={async () => {
               if (sending) return;
+              const recheck = resolveOrderSchedule({
+                slots: c.catalog.slots || [],
+                slotId: slot,
+              });
+              if (recheck.allClosed || recheck.slotExpired || s?.expired) {
+                E(
+                  "This lunch slot has closed for today. Choose an upcoming slot.",
+                );
+                return;
+              }
               F(true);
               E("");
               try {
@@ -820,7 +916,8 @@ export function Checkout({ close }: { close: () => void }) {
                   return;
                 }
                 PP(null);
-                c.clear();
+                if (c.editing) c.discardEdit();
+                else c.clear();
                 await c.refresh();
                 close();
                 c.go("orders");
@@ -835,11 +932,17 @@ export function Checkout({ close }: { close: () => void }) {
           >
             {sending
               ? "Confirming…"
-              : paymentMethod === "online"
-                ? "Pay " + rupees(total) + " online"
-                : total > balance
-                  ? "Insufficient pass balance"
-                  : "Confirm & pay " + rupees(total)}
+              : allSlotsClosed
+                ? "All slots closed for today"
+                : slotExpired
+                  ? "Slot closed — choose another slot"
+                  : paymentMethod === "online"
+                    ? "Pay " + rupees(total) + " online"
+                    : total > balance
+                      ? "Insufficient pass balance"
+                      : c.editing
+                        ? "Confirm modified order (" + rupees(total) + ")"
+                        : "Confirm & pay " + rupees(total)}
           </button>
           {paymentMethod === "pass" && total > balance && (
             <button
@@ -851,8 +954,8 @@ export function Checkout({ close }: { close: () => void }) {
               }}
             >
               {c.overview.firstPassClaimed
-                ? "Recharge Campus Food Pass"
-                : "Buy Campus Food Pass (Pay ₹1,000 → Get ₹1,200)"}
+                ? "Recharge Campus Pass"
+                : "Buy Campus Pass (Pay ₹1,000 → Get ₹1,200)"}
             </button>
           )}
         </>
@@ -867,13 +970,15 @@ export function Orders() {
     [support, U] = useState<string | null>(null),
     [report, R] = useState(""),
     [cancel, C] = useState<string | null>(null),
-    [cancelReason, CR] = useState("");
+    [cancelReason, CR] = useState(""),
+    [reorderReview, RR] = useState<Data | null>(null);
   const orders: Data[] = c.overview.orders || [];
   const o = orders.find((o) => o.id === selected);
   const shown = orders.filter(
     (o) =>
       filter === "All" ||
-      (filter === "Active" && o.status >= 0 && o.status < 7) ||
+      (filter === "Active" && o.status >= 0 && o.status < 7 && !o.overdue) ||
+      (filter === "Needs Review" && o.overdue) ||
       (filter === "Collected" && o.status === 7) ||
       (filter === "Cancelled" && o.status === -1),
   );
@@ -889,7 +994,18 @@ export function Orders() {
       <div className="stats">
         <Stat
           label="Active orders"
-          value={orders.filter((o) => o.status >= 0 && o.status < 7).length}
+          value={
+            c.overview.activeCount ??
+            orders.filter((o) => o.status >= 0 && o.status < 7 && !o.overdue)
+              .length
+          }
+        />
+        <Stat
+          label="Needs review"
+          value={
+            c.overview.needsReviewCount ??
+            orders.filter((o) => o.overdue).length
+          }
         />
         <Stat
           label="Total spending"
@@ -905,15 +1021,17 @@ export function Orders() {
         />
       </div>
       <div className="chips">
-        {["All", "Active", "Collected", "Cancelled"].map((k) => (
-          <button
-            className={"chip " + (filter === k ? "on" : "")}
-            key={k}
-            onClick={() => set(k)}
-          >
-            {k}
-          </button>
-        ))}
+        {["All", "Active", "Needs Review", "Collected", "Cancelled"].map(
+          (k) => (
+            <button
+              className={"chip " + (filter === k ? "on" : "")}
+              key={k}
+              onClick={() => set(k)}
+            >
+              {k}
+            </button>
+          ),
+        )}
       </div>
       {shown.map((o) => (
         <article className="panel order-card" key={o.id}>
@@ -940,31 +1058,56 @@ export function Orders() {
             <button className="btn dark small" onClick={() => S(o.id)}>
               {o.status === -1 ? "View refund details" : "Track & view code"}
             </button>
-            {o.status === 0 && (
-              <button className="btn outline small" onClick={() => C(o.id)}>
-                Cancel order
-              </button>
+            {o.status === 0 && !o.overdue && (
+              <>
+                <button
+                  className="btn outline small"
+                  onClick={() => c.editOrder(o)}
+                >
+                  Modify order
+                </button>
+                <button className="btn outline small" onClick={() => C(o.id)}>
+                  Cancel order
+                </button>
+              </>
             )}
             {(o.status === 7 || o.status === -1) && (
               <button
                 className="btn outline small"
                 onClick={() => {
-                  if (Object.keys(c.cart).length) {
-                    c.toast("Finish or clear your current bag first.");
-                    return;
-                  }
-                  const available = o.lines.every((l: Data) =>
-                    c.catalog.menu.some(
-                      (m: Data) =>
-                        m.id === l.menu_id && m.enabled && m.stock >= l.qty,
-                    ),
+                  const lineChecks = o.lines.map((l: Data) => {
+                    const m = c.catalog.menu.find(
+                      (x: Data) => x.id === l.menu_id,
+                    );
+                    const available = Boolean(m && m.enabled && m.stock > 0);
+                    const allowedQty = available
+                      ? Math.min(l.qty, m.stock)
+                      : 0;
+                    const priceChanged = Boolean(m && m.price !== l.price);
+                    return {
+                      line: l,
+                      menu: m,
+                      available,
+                      allowedQty,
+                      priceChanged,
+                    };
+                  });
+                  const validSlot =
+                    c.catalog.slots.find(
+                      (s: Data) => s.id === o.slot_id && !s.expired,
+                    ) ||
+                    c.catalog.slots.find((s: Data) => !s.expired) ||
+                    null;
+                  const pointOk = c.catalog.points.some(
+                    (p: Data) => p.id === o.point_id,
                   );
-                  if (!available) {
-                    c.toast("One or more items are unavailable.");
-                    return;
-                  }
-                  o.lines.forEach((l: Data) => c.setQty(l.menu_id, l.qty));
-                  c.openCart();
+                  RR({
+                    order: o,
+                    lineChecks,
+                    validSlot,
+                    slotChanged: validSlot && validSlot.id !== o.slot_id,
+                    pointOk,
+                  });
                 }}
               >
                 Reorder
@@ -1031,7 +1174,13 @@ export function Orders() {
               </span>
               <span>
                 Stock restored
-                <b>{o.stock_restored ? "Yes" : "Pending / N/A"}</b>
+                <b>
+                  {o.stockRestoration?.label ||
+                    (o.stock_restored ? "Restored" : "Unknown historical status")}
+                  {o.stockRestoration?.qty
+                    ? ` (${o.stockRestoration.qty} portions${o.stockRestoration.at ? " · " + formatCampusTime(o.stockRestoration.at) : ""})`
+                    : ""}
+                </b>
               </span>
               <span>
                 Refund reference<b>{o.refund_ref || o.id}</b>
@@ -1125,6 +1274,81 @@ export function Orders() {
               )}
             </>
           )}
+        </Modal>
+      )}
+      {reorderReview && (
+        <Modal
+          title={`Review reorder · ${reorderReview.order.id}`}
+          close={() => RR(null)}
+        >
+          <p>
+            Review current availability, prices, and slot before adding items to
+            your bag. No order or payment is placed until you confirm checkout.
+          </p>
+          <div className="summary">
+            {reorderReview.lineChecks.map((lc: Data) => (
+              <span key={lc.line.id}>
+                {lc.line.name}
+                <b>
+                  {!lc.available
+                    ? "Unavailable"
+                    : `${lc.allowedQty} × ${rupees(lc.menu.price)}${lc.allowedQty < lc.line.qty ? ` (capped from ${lc.line.qty})` : ""}${lc.priceChanged ? ` (was ${rupees(lc.line.price)})` : ""}`}
+                </b>
+              </span>
+            ))}
+            <span>
+              Lunch slot
+              <b>
+                {reorderReview.validSlot
+                  ? `${reorderReview.validSlot.label}${reorderReview.slotChanged ? " (updated from expired slot)" : ""}`
+                  : "All slots closed today"}
+              </b>
+            </span>
+            <span>
+              Collection point
+              <b>
+                {reorderReview.pointOk
+                  ? `${reorderReview.order.building} · ${reorderReview.order.point}`
+                  : "Select a new point at checkout"}
+              </b>
+            </span>
+          </div>
+          {Object.keys(c.cart).length > 0 && (
+            <p className="notice">
+              Confirming will replace your current bag with these available
+              items.
+            </p>
+          )}
+          <div className="actions">
+            <button
+              type="button"
+              className="btn outline"
+              onClick={() => RR(null)}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="btn primary"
+              disabled={
+                !reorderReview.validSlot ||
+                !reorderReview.lineChecks.some((lc: Data) => lc.allowedQty > 0)
+              }
+              onClick={() => {
+                const nextBag = Object.fromEntries(
+                  reorderReview.lineChecks
+                    .filter((lc: Data) => lc.allowedQty > 0)
+                    .map((lc: Data) => [lc.menu.id, lc.allowedQty]),
+                );
+                c.replaceCart(nextBag);
+                RR(null);
+                c.openCart();
+                c.toast("Reviewed items added to your bag.");
+              }}
+            >
+              Confirm & add to bag
+            </button>
+          </div>
         </Modal>
       )}
       {support && (

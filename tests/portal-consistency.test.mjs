@@ -370,7 +370,44 @@ test("Portal consistency, previous-day orders, and 11-canteen isolation", async 
         day2Clock,
       );
 
-      // Pack all 6 Fried Rice portions at once
+      // Packing unprepared Fried Rice must be rejected (409)
+      assert.equal(
+        (
+          await h.call(
+            "canteen/dish-step",
+            "canteen",
+            {
+              menuId: "rice",
+              action: "pack",
+              orders: [...riceOrders, mixed.id],
+            },
+            day2Clock,
+          )
+        ).status,
+        409,
+      );
+
+      // Start, prepare, and then pack all 6 Fried Rice portions
+      await h.ok(
+        "canteen/dish-step",
+        "canteen",
+        {
+          menuId: "rice",
+          action: "start",
+          orders: [...riceOrders, mixed.id],
+        },
+        day2Clock,
+      );
+      await h.ok(
+        "canteen/dish-step",
+        "canteen",
+        {
+          menuId: "rice",
+          action: "prepare",
+          orders: [...riceOrders, mixed.id],
+        },
+        day2Clock,
+      );
       const packRice = await h.ok(
         "canteen/dish-step",
         "canteen",
@@ -391,6 +428,30 @@ test("Portal consistency, previous-day orders, and 11-canteen isolation", async 
       // Mixed order MUST remain at status 1 (Vendor Preparing) because Noodles is not packed yet!
       const mixedRow = kAfterRice.orders.find((o) => o.id === mixed.id);
       assert.equal(mixedRow.status, 1);
+      // Bulk Mark Slot Ready (canteen/batch target 2) MUST NOT override an incomplete mixed order
+      assert.equal(
+        (
+          await h.call(
+            "canteen/batch",
+            "canteen",
+            { orders: [mixed.id], target: 2 },
+            day2Clock,
+          )
+        ).status,
+        409,
+      );
+      // Pack All on incomplete mixed order when Noodles is still pending must be rejected (no prepared items left to pack)
+      assert.equal(
+        (
+          await h.call(
+            "canteen/pack-packet",
+            "canteen",
+            { order: mixed.id, packAll: true },
+            day2Clock,
+          )
+        ).status,
+        409,
+      );
       assert.equal(
         mixedRow.lines.find((l) => l.menu_id === "rice").packed_qty,
         1,
