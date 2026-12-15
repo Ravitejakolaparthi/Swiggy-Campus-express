@@ -1224,7 +1224,9 @@ export function Assistant() {
         message: q,
         context: previous,
         previousItems:
-          messages.at(-1)?.items?.map((item: Data) => item.id) ?? [],
+          messages.at(-1)?.referenceItems ??
+          messages.at(-1)?.items?.map((item: Data) => item.id) ??
+          [],
       });
       M((v) => (a.reset ? [a] : [...v, a]));
     } catch (e) {

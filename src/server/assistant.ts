@@ -20,7 +20,7 @@ type Intent = {
 };
 
 // Match whole menu words, including plural requests such as "cakes and puffs".
-function wordsOf(text: string) {
+function wordsOf(text: string): string[] {
   return (
     text
       .toLowerCase()
@@ -66,6 +66,53 @@ function matchesDish(name: string, dish: string) {
     .split("|")
     .some((group) => group.length && wordsOf(group).every((w) => words.has(w)));
 }
+// Preserve modifiers absent from the menu. "Lemon tea" must not become "tea".
+function directDishQuestion(text: string, intent: Intent, vendors: Row[]) {
+  if (intent.topic !== "menu" && intent.topic !== "clarify") return null;
+  const vendor = vendors.find((v) => v.id === intent.vendor);
+  const q = (
+    vendor
+      ? text
+          .replace(vendor.name.toLowerCase(), "")
+          .replace(/\s+(at|in|from|near)\s*$/, "")
+      : text
+  ).trim();
+  const price = /\b(price|cost|how much|rate)\b/.test(q);
+  const where =
+    /^(where (can i (?:get|buy|find)|is)|which (?:canteen|vendor|shop)s? (?:has|have|serves?|sells?)) /.test(
+      q,
+    );
+  if (
+    !price &&
+    !where &&
+    !/^(?:(?:is|are) (?:there )?|do (?:you|we|they) (?:have|sell|serve|offer) |can i (?:get|buy|find|have) |any |what about |how about )|\b(?:there|available|in stock|on the menu)$/.test(
+      q,
+    )
+  )
+    return null;
+  const phrase = q
+    .replace(
+      /^(?:what(?:'s| is) (?:the )?)?(?:(?:price|cost|rate) (?:of|for) |how much (?:does |is |for )?|where (?:can i (?:get|buy|find)|is) |which (?:canteen|vendor|shop)s? (?:has|have|serves?|sells?) |(?:is|are) (?:there )?|do (?:you|we|they) (?:have|sell|serve|offer) |can i (?:get|buy|find|have) |what about |how about )/,
+      "",
+    )
+    .replace(/^(?:any |a |an |the )/, "")
+    .replace(
+      /(?:\s+(?:there|available|in stock|on the menu|today|now|right now|please|price|cost|rate|here|at|in|from))+$/,
+      "",
+    )
+    .trim();
+  if (
+    !phrase ||
+    phrase.length > 65 ||
+    !/^[a-z][a-z '-]*$/.test(phrase) ||
+    /\b(?:you|we|my|it|that|this|what|something|anything|under|for|order|canteens?|open|closed|best|cheapest|good|cheap|more|else|other|options?|and|or|food|pass|menu|today|time|available|there|how|much|which|first|second|third|fourth|last|lunch|breakfast|dinner|vegetarian|snacks|drinks|beverages|near|with|without|can|the|healthy|specials?)\b/.test(
+      phrase,
+    )
+  )
+    return null;
+  return { phrase, price, where };
+}
+
 const modelCalls: number[] = [];
 function interpret(
   text: string,
@@ -278,9 +325,12 @@ async function modelIntent(
         "Content-Type": "application/json",
         Authorization: "Bearer " + cfg.apiKey,
       },
-      signal: AbortSignal.timeout(8000),
+      signal: AbortSignal.timeout(6000),
       body: JSON.stringify({
         model: cfg.model,
+        ...(cfg.baseUrl.includes("generativelanguage.googleapis.com")
+          ? { max_tokens: 256, reasoning_effort: "minimal" }
+          : {}),
         messages: [
           {
             role: "system",
@@ -608,8 +658,25 @@ export async function recommend(env: Env, u: Row, p: Row) {
     )
   )
     return clarify();
+  const direct = directDishQuestion(t, currentIntent, c.vendors);
   const cfg = resolveLlmConfig(env);
-  const llm = ["pass", "policy", "orders", "locations"].includes(initial.topic)
+  const local =
+    Boolean(direct) ||
+    ["pass", "policy", "orders", "locations"].includes(initial.topic) ||
+    (follow &&
+      (more ||
+        cheaper ||
+        currentIntent.people > 1 ||
+        currentIntent.budget !== null)) ||
+    (initial.topic === "menu" &&
+      (initial.dish ||
+        initial.category ||
+        initial.vendor ||
+        initial.budget !== null) &&
+      !/\b(?:except|avoid|without|spicy|prefer|like|but|instead|sweet|healthy|light|high|protein)\b/.test(
+        t,
+      ));
+  const llm = local
     ? null
     : await modelIntent(env, query, initial, {
         previousDishes: shown.map((m) => m.name),
@@ -620,9 +687,36 @@ export async function recommend(env: Env, u: Row, p: Row) {
         buildings: c.buildings.map((b) => b.id),
         slots: c.slots.map((s) => s.id),
         vendors: c.vendors.map((v) => ({ id: v.id, name: v.name })),
-        names: [...new Set(c.menu.map((m) => m.name))],
       });
   const intent = llm || initial;
+  if (direct) {
+    intent.topic = "menu";
+    const terms = wordsOf(direct.phrase).map((word) =>
+      word.endsWith("s") && !c.menu.some((m) => wordsOf(m.name).includes(word))
+        ? word.slice(0, -1)
+        : word,
+    );
+    const exact = c.menu.filter(
+      (m) => terms.length > 0 && matchesDish(m.name, terms.join(" ")),
+    );
+    const name = direct.phrase;
+    if (!exact.length)
+      return simple(
+        "No, " + name + " isn’t on the campus menu.",
+        "Campus data",
+      );
+    if (intent.vendor && !exact.some((m) => m.vendor_id === intent.vendor))
+      return simple(
+        "No, " +
+          name +
+          " isn’t listed at " +
+          c.vendors.find((v) => v.id === intent.vendor)?.name +
+          ".",
+        "Campus data",
+      );
+    intent.dish = terms.join(" ");
+    intent.category = "";
+  }
   // Previously displayed names are exclusions, not requested dish filters.
   if (more && follow && !initial.dish) intent.dish = "";
   if (initial.vendor) intent.vendor = initial.vendor;
@@ -655,7 +749,7 @@ export async function recommend(env: Env, u: Row, p: Row) {
     ? env.GEMINI_API_KEY && !env.LLM_API_KEY
       ? "Gemini · Campus data"
       : "AI · Campus data"
-    : ["pass", "policy", "orders", "locations"].includes(initial.topic)
+    : local
       ? "Campus data"
       : cfg
         ? "Local fallback"
@@ -720,7 +814,9 @@ export async function recommend(env: Env, u: Row, p: Row) {
       : `Your Campus Food Pass balance is ₹${balance}. Activate your First Student Pass for ₹1,000 to get ₹1,200 balance (₹200 free bonus), plus ₹5 cashback on every Masala Dosa!`;
     return {
       mode,
-      message: passMsg,
+      message: /offer|recharge|cashback|bonus|activate/.test(t)
+        ? passMsg
+        : "Your Campus Pass balance is ₹" + balance + ".",
       building: building.id,
       point: point.id,
       slot: slot.id,
@@ -733,8 +829,11 @@ export async function recommend(env: Env, u: Row, p: Row) {
   if (intent.topic === "policy") {
     return {
       mode,
-      message:
-        "Open Orders, select the order and choose Cancel order. I haven’t changed your order. Cancellation is available only while it is in 'Order Confirmed' (before the kitchen starts preparing). Campus Pass orders refund immediately; Online payments enter 'Demo refund pending'. Placed orders cannot be edited or cancelled after pickup.",
+      message: /refund/.test(t)
+        ? "Campus Pass refunds are immediate. Online payments show Demo refund pending."
+        : /edit|change/.test(t)
+          ? "Placed orders cannot be edited. If still confirmed, cancel and reorder."
+          : "Open My orders and choose Cancel order before preparation starts.",
       building: building.id,
       point: point.id,
       slot: slot.id,
@@ -832,6 +931,34 @@ export async function recommend(env: Env, u: Row, p: Row) {
   const matches = intent.dish
     ? pool.filter((m) => matchesDish(m.name, intent.dish))
     : pool;
+  if (direct) {
+    if (!matches.length)
+      return simple(
+        "No, " +
+          direct.phrase +
+          " is listed but unavailable for this pickup slot.",
+        mode,
+      );
+    const best =
+      matches.find((m) => m.name.toLowerCase() === direct.phrase) || matches[0];
+    const labels = [...new Set(matches.map((m) => m.vendor))];
+    const answer = direct.where
+      ? best.name + " is available at " + labels.slice(0, 3).join(", ") + "."
+      : (direct.price ? "" : "Yes, ") +
+        best.name +
+        " is ₹" +
+        best.price +
+        " at " +
+        best.vendor +
+        ".";
+    return {
+      mode,
+      message: answer,
+      items: [],
+      quantity: 1,
+      referenceItems: [best.id],
+    };
+  }
   const ranked = matches.length ? matches : pool;
   const seen = new Set<string>();
   const unique: Row[] = [],

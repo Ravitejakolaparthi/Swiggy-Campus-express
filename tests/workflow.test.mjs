@@ -177,7 +177,9 @@ test("Shared campus lunch workflow", async (t) => {
   await t.test(
     "Gemini request stays scoped and invalid responses fall back locally",
     async (t) => {
-      const model = async () => {
+      const model = async (
+        message = "I would like a vegetarian lunch under ₹100",
+      ) => {
         const response = await app.fetch(
           new Request("http://campus.test/api/student/assistant", {
             method: "POST",
@@ -185,7 +187,7 @@ test("Shared campus lunch workflow", async (t) => {
               "content-type": "application/json",
               cookie: users.student,
             },
-            body: JSON.stringify({ message: "vegetarian lunch under ₹100" }),
+            body: JSON.stringify({ message }),
           }),
           { DB, GEMINI_API_KEY: "mock-key" },
         );
@@ -217,6 +219,22 @@ test("Shared campus lunch workflow", async (t) => {
           ],
         });
       });
+      const absent = await model("is lemon tea there?");
+      assert.match(absent.message, /^No, lemon tea/);
+      assert.equal(absent.items.length, 0);
+      assert.match(
+        (await model("is masala tea there?")).message,
+        /^Yes, Masala Tea is ₹15/,
+      );
+      assert.match(
+        (await model("how much is masala tea?")).message,
+        /^Masala Tea is ₹15/,
+      );
+      assert.match(
+        (await model("do you have lemon tea?")).message,
+        /^No, lemon tea/,
+      );
+      assert.equal(mocked.mock.callCount(), 0);
       const a = await model();
       assert.match(a.mode, /Gemini/);
       assert.ok(
