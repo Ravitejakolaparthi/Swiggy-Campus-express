@@ -161,7 +161,7 @@ export async function api(req: Request, env: Env) {
     } else if (action === "batch") return await kitchenStepBatch(db, u, p);
     else if (action === "reject") return await kitchenReject(db, u, p);
     else if (action === "menu") {
-      await manageMenu(db, u, p);
+      await manageMenu(db, u, p, env);
       return notify();
     } else if (action === "packet") {
       await verifyPacket(db, u, p);
