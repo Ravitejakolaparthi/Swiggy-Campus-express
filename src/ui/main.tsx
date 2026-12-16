@@ -59,6 +59,8 @@ function App() {
     after = useRef(""),
     pendingItem = useRef<{ id: string; qty: number } | null>(null),
     locking = useRef(false),
+    userRef = useRef<Data | null>(null),
+    lastActionAt = useRef(0),
     lastNotif = useRef(""),
     orderSnapshots = useRef<
       Map<
@@ -104,12 +106,19 @@ function App() {
   }
   const refresh = useCallback(async () => {
     const seq = ++generation.current;
-    const [session, catalog] = await Promise.all([
+    const cachedRole = userRef.current?.role || "";
+    const [session, catalog, preData] = await Promise.all([
       api("session"),
       api("catalog"),
+      cachedRole ? api(cachedRole + "/overview").catch(() => null) : Promise.resolve(null),
     ]);
-    const data = session.user ? await api(session.user.role + "/overview") : {};
+    const data = session.user
+      ? session.user.role === cachedRole && preData
+        ? preData
+        : await api(session.user.role + "/overview")
+      : {};
     if (seq !== generation.current) return;
+    userRef.current = session.user || null;
     const id = session.user?.id || "";
     const role = session.user?.role || "";
     const snapOrders: Data[] =
@@ -256,6 +265,7 @@ function App() {
     let syncTimer: ReturnType<typeof setTimeout> | undefined;
     let lost = false;
     const onLive = () => {
+      if (Date.now() - lastActionAt.current < 1000) return;
       clearTimeout(syncTimer);
       syncTimer = setTimeout(() => {
         refresh().catch((e) => F(e.message));
@@ -312,11 +322,14 @@ function App() {
     B(true);
     try {
       await api(path, p);
+      lastActionAt.current = Date.now();
       await refresh();
+      lastActionAt.current = Date.now();
       if (message) toast(message);
       return true;
     } catch (e) {
       toast((e as Error).message);
+      lastActionAt.current = Date.now();
       await refresh().catch(() => {});
       return false;
     } finally {
@@ -455,6 +468,7 @@ function App() {
   };
   return (
     <Context.Provider value={ctx}>
+      {busy && <div className="busy-bar" aria-hidden="true" />}
       <Header />
       <main
         className={

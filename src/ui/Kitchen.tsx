@@ -1590,12 +1590,16 @@ export function Kitchen() {
           close={() => D(null)}
         >
           <p>
-            <strong>Priority:</strong> {detail.urgency} · Deadline{" "}
-            {formatTime(detail.deadlineMin)} · <strong>Ordered:</strong>{" "}
-            {detail.count} · <strong>Remaining:</strong> {detail.fresh} ·{" "}
-            <strong>Preparing:</strong> {detail.preparing} ·{" "}
-            <strong>Prepared:</strong> {detail.prepared} ·{" "}
-            <strong>Packed:</strong> {detail.packed}
+            <strong>{detail.urgency}</strong> · Deadline{" "}
+            {formatTime(detail.deadlineMin)} ·{" "}
+            {[
+              detail.fresh ? `${detail.fresh} to prepare` : "",
+              detail.preparing ? `${detail.preparing} preparing` : "",
+              detail.prepared ? `${detail.prepared} prepared` : "",
+              detail.packed ? `${detail.packed} packed` : "",
+            ]
+              .filter(Boolean)
+              .join(" · ") || `${detail.count} total`}
           </p>
           <small>
             Buildings:{" "}
@@ -1622,7 +1626,7 @@ export function Kitchen() {
             const openOrderIds = detail.rows
               .filter((o: Data) => o.line.packed < o.line.qty && o.status < 2)
               .map((o: Data) => o.id);
-            if (!openOrderIds.length) return null;
+            if (openOrderIds.length <= 1) return null;
             const qtyParam =
               partialQty && Number(partialQty) > 0
                 ? Number(partialQty)
@@ -1641,18 +1645,20 @@ export function Kitchen() {
             });
             return (
               <div className="actions">
-                <label>
-                  Qty (optional)
-                  <input
-                    type="number"
-                    min={1}
-                    max={detail.count}
-                    placeholder="All"
-                    value={partialQty}
-                    onChange={(e) => PQ(e.target.value)}
-                    style={{ width: "84px" }}
-                  />
-                </label>
+                {totalRemaining > 1 && (
+                  <label>
+                    Qty (optional)
+                    <input
+                      type="number"
+                      min={1}
+                      max={detail.count}
+                      placeholder="All"
+                      value={partialQty}
+                      onChange={(e) => PQ(e.target.value)}
+                      style={{ width: "84px" }}
+                    />
+                  </label>
+                )}
                 {totalRemaining > 0 && (
                   <button
                     className="btn primary small"
@@ -1763,7 +1769,7 @@ export function Kitchen() {
                       Q("");
                     }}
                   >
-                    Packing checklist & labels ({packedPackets}/{totalPackets})
+                    Labels &amp; checklist ({packedPackets}/{totalPackets})
                   </button>
                 </div>
               </div>
