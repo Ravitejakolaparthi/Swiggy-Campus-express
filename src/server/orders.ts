@@ -699,6 +699,29 @@ function transition(
     q(db, "INSERT INTO events VALUES(?,?,?,?,?)", uid("E"), id, to, t, u),
   ];
 }
+async function assertOrderFullyPacked(db: D1Database, orderId: string) {
+  const [orderLines, orderPackets] = await Promise.all([
+    all(
+      db,
+      "SELECT name,qty,prepared_qty,packed_qty FROM lines WHERE order_id=?",
+      orderId,
+    ),
+    all(
+      db,
+      "SELECT pk.code,pk.packed_at FROM packets pk JOIN lines l ON l.id=pk.line_id WHERE l.order_id=?",
+      orderId,
+    ),
+  ]);
+  const unfinished = orderLines.filter(
+    (l) => Number(l.packed_qty || 0) < Number(l.qty),
+  );
+  const unpacked = orderPackets.filter((pk) => !pk.packed_at);
+  check(
+    unfinished.length === 0 && unpacked.length === 0,
+    "Prepare every dish and pack all packets before marking ready for pickup.",
+    409,
+  );
+}
 export async function kitchenStep(db: D1Database, u: Row, p: Row) {
   const o = await one(
     db,
@@ -718,6 +741,9 @@ export async function kitchenStep(db: D1Database, u: Row, p: Row) {
   );
   const t = now();
   const next = o.status + 1;
+  if (next === 2) {
+    await assertOrderFullyPacked(db, o.id);
+  }
   const stmts = [
     ...transition(db, p.order, o.status, next, u.id, t),
     notifyStmt(
@@ -791,26 +817,8 @@ export async function kitchenStepBatch(db: D1Database, u: Row, p: Row) {
     409,
   );
   if (target === 2) {
-    const orderLines = await all(
-      db,
-      `SELECT order_id,qty,preparing_qty,prepared_qty,packed_qty FROM lines WHERE order_id IN (${rows.map(() => "?").join(",")})`,
-      ...rows.map((r) => r.id),
-    );
     for (const o of rows) {
-      const myLines = orderLines.filter((l) => l.order_id === o.id);
-      const hasLineProgress = myLines.some(
-        (l) => Number(l.packed_qty || 0) > 0 || Number(l.prepared_qty || 0) > 0,
-      );
-      const allPreparedOrPacked = myLines.every(
-        (l) =>
-          Number(l.prepared_qty || 0) + Number(l.packed_qty || 0) >=
-          Number(l.qty),
-      );
-      check(
-        !hasLineProgress || allPreparedOrPacked,
-        "Complete individual dish preparation before marking mixed orders ready.",
-        409,
-      );
+      await assertOrderFullyPacked(db, o.id);
     }
   }
   const t = now();
@@ -1895,6 +1903,17 @@ export async function packPacket(db: D1Database, u: Row, p: Row) {
             st,
             t,
             u.id,
+          ),
+        );
+      }
+      if (nextOrderStatus === 2) {
+        stmts.push(
+          notifyStmt(
+            db,
+            o.student_id,
+            o.id,
+            `Order ${o.id} is packed and ready for delivery pickup.`,
+            t,
           ),
         );
       }

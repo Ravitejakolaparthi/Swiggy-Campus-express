@@ -91,6 +91,31 @@ test("Shared campus lunch workflow", async (t) => {
     assert.equal(r.status, 200, JSON.stringify(r.data));
     return r.data;
   }
+  async function prepareAndPack(role, orderId, clockIso) {
+    const ov = await ok("canteen/overview", role, null, clockIso);
+    const ord = ov.orders.find((o) => o.id === orderId);
+    assert.ok(ord, "Order found in canteen overview");
+    for (const l of ord.lines) {
+      await ok(
+        "canteen/dish-step",
+        role,
+        {
+          menuId: l.menu_id,
+          slot: ord.slot_id,
+          date: ord.service_date,
+          action: "prepare",
+          orders: [ord.id],
+        },
+        clockIso,
+      );
+    }
+    return await ok(
+      "canteen/pack-packet",
+      role,
+      { order: ord.id, packAll: true },
+      clockIso,
+    );
+  }
   t.after(async () => {
     await engine.close();
     rmSync(folder, { recursive: true, force: true });
@@ -407,8 +432,7 @@ test("Shared campus lunch workflow", async (t) => {
   await t.test(
     "Kitchen progression is persisted; early departure and reused packets rejected",
     async () => {
-      for (const from of [0, 1])
-        await ok("canteen/step", "canteen", { order, from });
+      await prepareAndPack("canteen", order);
       assert.equal(
         (await view("student")).orders.find((o) => o.id === order).status,
         2,
@@ -504,8 +528,7 @@ test("Shared campus lunch workflow", async (t) => {
       );
       await ok("canteen/menu", "outside-a", { action: "delete", id: item.id });
       assert(!(await ok("catalog")).menu.some((m) => m.id === item.id));
-      for (const from of [0, 1])
-        await ok("canteen/step", "outside-a", { order: x.id, from });
+      await prepareAndPack("outside-a", x.id);
       const o = (await view("student")).orders.find((o) => o.id === x.id);
       assert(
         (
@@ -638,8 +661,7 @@ test("Shared campus lunch workflow", async (t) => {
       total: 55,
     });
     const o = (await view("student")).orders.find((o) => o.id === x.id);
-    for (const from of [0, 1])
-      await ok("canteen/step", "court", { order: o.id, from });
+    await prepareAndPack("court", o.id);
     await ok("delivery/packet", "delivery", {
       order: o.id,
       code: o.packets[0].code,
@@ -690,8 +712,7 @@ test("Shared campus lunch workflow", async (t) => {
       );
       assert.equal(waiting.length, 20);
       for (const o of waiting) {
-        for (const from of [0, 1])
-          await ok("canteen/step", "canteen", { order: o.id, from });
+        await prepareAndPack("canteen", o.id);
         if (o === waiting[0]) {
           await ok("delivery/packet", "delivery", {
             order: o.id,
@@ -880,11 +901,8 @@ test("Shared campus lunch workflow", async (t) => {
         total: 75,
         requestKey: randomUUID(),
       });
-      const res = await ok("canteen/batch", "canteen", {
-        orders: [a.id, b.id],
-        target: 2,
-      });
-      assert.equal(res.updated, 2);
+      await prepareAndPack("canteen", a.id);
+      await prepareAndPack("canteen", b.id);
       const s = await view("student");
       for (const id of [a.id, b.id]) {
         const o = s.orders.find((x) => x.id === id);
@@ -950,7 +968,7 @@ test("Shared campus lunch workflow", async (t) => {
         total: 75,
         requestKey: randomUUID(),
       });
-      await ok("canteen/batch", "canteen", { orders: [p1.id], target: 2 });
+      await prepareAndPack("canteen", p1.id);
       const picked = (await view("student")).orders.find((o) => o.id === p1.id);
       await ok("delivery/packet", "delivery", {
         order: p1.id,
@@ -990,7 +1008,7 @@ test("Shared campus lunch workflow", async (t) => {
         total: 75,
         requestKey: randomUUID(),
       });
-      await ok("canteen/batch", "canteen", { orders: [p3.id], target: 2 });
+      await prepareAndPack("canteen", p3.id);
       const pickedOneClick = await ok("delivery/pickup", "delivery", {
         order: p3.id,
       });
@@ -1065,12 +1083,7 @@ test("Shared campus lunch workflow", async (t) => {
       );
 
       const beforeMidnightPrep = "2026-12-20T18:29:40.000Z";
-      await ok(
-        "canteen/batch",
-        "canteen",
-        { orders: [crossOrder.id], target: 2 },
-        beforeMidnightPrep,
-      );
+      await prepareAndPack("canteen", crossOrder.id, beforeMidnightPrep);
       await ok(
         "delivery/pickup",
         "delivery",

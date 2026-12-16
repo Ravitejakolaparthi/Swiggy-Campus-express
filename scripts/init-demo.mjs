@@ -171,8 +171,17 @@ const { data: delayedOrd } = await api("POST", "student/checkout", "student", {
   confirmed: true,
   requestKey: randomUUID(),
 });
-await api("POST", "canteen/step", "canteen", { order: delayedOrd.id, from: 0 });
-await api("POST", "canteen/step", "canteen", { order: delayedOrd.id, from: 1 });
+await api("POST", "canteen/dish-step", "canteen", {
+  menuId: dish1.id,
+  slot: slotId,
+  date: today,
+  action: "prepare",
+  orders: [delayedOrd.id],
+});
+await api("POST", "canteen/pack-packet", "canteen", {
+  order: delayedOrd.id,
+  packAll: true,
+});
 await api("POST", "delivery/pickup", "delivery", { order: delayedOrd.id });
 
 const { data: delView } = await api("GET", "delivery/overview", "delivery");

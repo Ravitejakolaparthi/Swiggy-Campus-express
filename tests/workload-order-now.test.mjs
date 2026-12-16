@@ -72,11 +72,38 @@ function createTestHarness() {
     return r.data;
   }
 
+  async function prepareAndPack(role, orderId, clockIso) {
+    const ov = await ok("canteen/overview", role, null, clockIso);
+    const ord = ov.orders.find((o) => o.id === orderId);
+    assert.ok(ord, "Order found in canteen overview");
+    for (const l of ord.lines) {
+      await ok(
+        "canteen/dish-step",
+        role,
+        {
+          menuId: l.menu_id,
+          slot: ord.slot_id,
+          date: ord.service_date,
+          action: "prepare",
+          orders: [ord.id],
+        },
+        clockIso,
+      );
+    }
+    return await ok(
+      "canteen/pack-packet",
+      role,
+      { order: ord.id, packAll: true },
+      clockIso,
+    );
+  }
+
   return {
     sql,
     users,
     call,
     ok,
+    prepareAndPack,
     cleanup() {
       sql.close();
       rmSync(folder, { recursive: true, force: true });
@@ -477,7 +504,7 @@ test("Smart kitchen workload, Order Now, temporary pauses, stock undo, and deman
         morningClock,
       );
       await h.ok("canteen/step", "court", { order: ord.id, from: 0 }, morningClock);
-      await h.ok("canteen/step", "court", { order: ord.id, from: 1 }, morningClock);
+      await h.prepareAndPack("court", ord.id, morningClock);
       const sView = await h.ok("student/overview", "student", null, morningClock);
       const ordNotifs = sView.notifications.filter((n) => n.order_id === ord.id);
       assert(ordNotifs.length >= 3);
@@ -626,10 +653,8 @@ test("Smart kitchen workload, Order Now, temporary pauses, stock undo, and deman
       );
 
       // Prepare & mark both orders ready (status=2)
-      await h.ok("canteen/step", "canteen", { order: oA.id, from: 0 }, morningClock);
-      await h.ok("canteen/step", "canteen", { order: oA.id, from: 1 }, morningClock);
-      await h.ok("canteen/step", "court", { order: oB.id, from: 0 }, morningClock);
-      await h.ok("canteen/step", "court", { order: oB.id, from: 1 }, morningClock);
+      await h.prepareAndPack("canteen", oA.id, morningClock);
+      await h.prepareAndPack("court", oB.id, morningClock);
 
       const dView1 = await h.ok("delivery/overview", "delivery", null, morningClock);
       const batch = dView1.batches.find((b) =>
@@ -841,8 +866,7 @@ test("Smart kitchen workload, Order Now, temporary pauses, stock undo, and deman
         morningClock,
       );
       for (const oid of [o2.id, o3.id, o4.id]) {
-        await h.ok("canteen/step", "canteen", { order: oid, from: 0 }, morningClock);
-        await h.ok("canteen/step", "canteen", { order: oid, from: 1 }, morningClock);
+        await h.prepareAndPack("canteen", oid, morningClock);
         await h.ok("delivery/pickup", "delivery", { order: oid }, morningClock);
       }
       const dView = await h.ok("delivery/overview", "delivery", null, morningClock);
@@ -1070,8 +1094,7 @@ test("Smart kitchen workload, Order Now, temporary pauses, stock undo, and deman
         },
         morningClock,
       );
-      await h.ok("canteen/step", "canteen", { order: rReady.id, from: 0 }, morningClock);
-      await h.ok("canteen/step", "canteen", { order: rReady.id, from: 1 }, morningClock);
+      await h.prepareAndPack("canteen", rReady.id, morningClock);
       await h.ok("delivery/pickup", "delivery", { order: rReady.id }, morningClock);
 
       const adminBefore = await h.ok("admin/overview", "admin", null, morningClock);
@@ -1176,6 +1199,121 @@ test("Smart kitchen workload, Order Now, temporary pauses, stock undo, and deman
       const catAfterRace = await h.ok("catalog", null, null, morningClock);
       const dosaAfter = catAfterRace.menu.find((m) => m.id === "dosa");
       assert.equal(dosaAfter.stock, 0);
+    },
+  );
+
+  await t.test(
+    "Blocker 2: unified server-side packing rule across Mark ready, Mark slot ready, and Pack All on 3 mixed orders",
+    async () => {
+      // Ensure canteen has capacity and stock for 3 mixed orders (rice + noodles)
+      await h.ok(
+        "canteen/config",
+        "canteen",
+        { capacity: 200, parallelCapacity: 40, staffCount: 20 },
+        morningClock,
+      );
+      await h.ok(
+        "canteen/menu",
+        "canteen",
+        { action: "adjust", id: "rice", delta: 10, reason: "Mixed test" },
+        morningClock,
+      );
+      await h.ok(
+        "canteen/menu",
+        "canteen",
+        { action: "adjust", id: "noodles", delta: 10, reason: "Mixed test" },
+        morningClock,
+      );
+
+      const mkMixed = () =>
+        h.ok(
+          "student/checkout",
+          "student",
+          {
+            items: [
+              { id: "rice", qty: 1 },
+              { id: "noodles", qty: 1 },
+            ],
+            college: "aditya",
+            building: "ramanujan",
+            point: "ramanujan-p",
+            slot: "lunch",
+            date: "2026-12-21",
+            total: 145,
+            paymentMethod: "online",
+            confirmed: true,
+            requestKey: randomUUID(),
+          },
+          morningClock,
+        );
+
+      const mZero = await mkMixed();
+      const mPartial = await mkMixed();
+      const mFull = await mkMixed();
+
+      // 1. Mixed order with ZERO preparation:
+      //    - Pack All rejects (409)
+      //    - Mark ready for pickup (canteen/step 0->1->2) rejects at 1->2 (409)
+      //    - Mark slot ready (canteen/batch target:2) rejects (409)
+      assert.equal(
+        (await h.call("canteen/pack-packet", "canteen", { order: mZero.id, packAll: true }, morningClock)).status,
+        409,
+      );
+      await h.ok("canteen/step", "canteen", { order: mZero.id, from: 0 }, morningClock);
+      assert.equal(
+        (await h.call("canteen/step", "canteen", { order: mZero.id, from: 1 }, morningClock)).status,
+        409,
+      );
+      assert.equal(
+        (await h.call("canteen/batch", "canteen", { orders: [mZero.id], target: 2 }, morningClock)).status,
+        409,
+      );
+
+      // 2. Mixed order with ONLY Fried Rice prepared:
+      //    - Pack All packs ONLY the 1 prepared Fried Rice packet (status stays 1)
+      //    - Mark ready for pickup and Mark slot ready still reject (409)
+      await h.ok(
+        "canteen/dish-step",
+        "canteen",
+        {
+          menuId: "rice",
+          slot: "lunch",
+          date: "2026-12-21",
+          action: "prepare",
+          orders: [mPartial.id],
+        },
+        morningClock,
+      );
+      const packOnlyRice = await h.ok(
+        "canteen/pack-packet",
+        "canteen",
+        { order: mPartial.id, packAll: true },
+        morningClock,
+      );
+      assert.equal(packOnlyRice.packedCount, 1);
+      assert.equal(packOnlyRice.totalPackets, 2);
+      assert.equal(packOnlyRice.status, 1);
+      assert.equal(
+        (await h.call("canteen/step", "canteen", { order: mPartial.id, from: 1 }, morningClock)).status,
+        409,
+      );
+      assert.equal(
+        (await h.call("canteen/batch", "canteen", { orders: [mPartial.id], target: 2 }, morningClock)).status,
+        409,
+      );
+
+      // 3. Mixed order with BOTH dishes prepared and packed:
+      const packBoth = await h.prepareAndPack("canteen", mFull.id, morningClock);
+      assert.equal(packBoth.packedCount, 2);
+      assert.equal(packBoth.totalPackets, 2);
+      assert.equal(packBoth.status, 2);
+
+      // Only mFull reaches the delivery ready queue (status=2)
+      const dView = await h.ok("delivery/overview", "delivery", null, morningClock);
+      const readyIds = new Set(dView.orders.filter((o) => o.status === 2).map((o) => o.id));
+      assert.equal(readyIds.has(mZero.id), false);
+      assert.equal(readyIds.has(mPartial.id), false);
+      assert.equal(readyIds.has(mFull.id), true);
     },
   );
 });
