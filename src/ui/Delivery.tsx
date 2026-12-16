@@ -9,16 +9,162 @@ import {
   Check,
   Clock3,
   Navigation,
+  Camera,
+  CameraOff,
+  AlertTriangle,
 } from "lucide-react";
 import { useCampus } from "./context";
 import { api } from "./api";
 import { Stat, Empty, Pill, Modal, niceDate } from "./common";
 import { campusDay, type Data } from "../shared";
 
+function CameraQRScanner({
+  onDetect,
+  activeLabel,
+}: {
+  onDetect: (value: string) => void;
+  activeLabel: string;
+}) {
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const [open, setOpen] = useState(false);
+  const [status, setStatus] = useState("");
+  const [error, setError] = useState("");
+
+  function stopCamera() {
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
+    setOpen(false);
+    setStatus("");
+  }
+
+  useEffect(() => () => stopCamera(), []);
+
+  useEffect(() => {
+    if (!open) return;
+    let alive = true;
+    let timer: ReturnType<typeof setInterval> | undefined;
+
+    async function start() {
+      setError("");
+      setStatus("Requesting camera permission…");
+      if (!navigator.mediaDevices?.getUserMedia) {
+        setError(
+          "Camera access is unavailable in this browser. Use manual code entry below.",
+        );
+        setOpen(false);
+        return;
+      }
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: "environment" } },
+          audio: false,
+        });
+        if (!alive) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        streamRef.current = stream;
+        if (videoRef.current) {
+          videoRef.current.srcObject = stream;
+          await videoRef.current.play().catch(() => {});
+        }
+        const Detector = (
+          window as unknown as {
+            BarcodeDetector?: new (opts: { formats: string[] }) => {
+              detect: (
+                src: HTMLVideoElement,
+              ) => Promise<Array<{ rawValue?: string }>>;
+            };
+          }
+        ).BarcodeDetector;
+        if (!Detector) {
+          setStatus(
+            "Camera preview active. Automatic QR decoding is unsupported in this browser—enter the code below.",
+          );
+          return;
+        }
+        const detector = new Detector({ formats: ["qr_code"] });
+        setStatus(activeLabel);
+        timer = setInterval(async () => {
+          if (!alive || !videoRef.current || videoRef.current.readyState < 2)
+            return;
+          try {
+            const codes = await detector.detect(videoRef.current);
+            const raw = codes.find((c) => c.rawValue)?.rawValue?.trim();
+            if (raw) {
+              stopCamera();
+              onDetect(raw);
+            }
+          } catch {}
+        }, 350);
+      } catch (e) {
+        if (!alive) return;
+        const msg =
+          (e as Error)?.name === "NotAllowedError"
+            ? "Camera permission denied. Allow camera access or use manual code entry below."
+            : "Could not start camera. Use manual code entry below.";
+        setError(msg);
+        stopCamera();
+      }
+    }
+
+    void start();
+    return () => {
+      alive = false;
+      clearInterval(timer);
+      if (streamRef.current) {
+        streamRef.current.getTracks().forEach((t) => t.stop());
+        streamRef.current = null;
+      }
+    };
+  }, [open]);
+
+  return (
+    <div className="scanner-box">
+      <div className="actions">
+        {!open ? (
+          <button
+            type="button"
+            className="btn outline small"
+            onClick={() => setOpen(true)}
+          >
+            <Camera size={15} aria-hidden="true" /> Scan QR with camera
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="btn dark small"
+            onClick={stopCamera}
+          >
+            <CameraOff size={15} aria-hidden="true" /> Close camera
+          </button>
+        )}
+      </div>
+      {open && (
+        <div className="scanner-preview">
+          <video ref={videoRef} playsInline muted />
+          {status && <small>{status}</small>}
+        </div>
+      )}
+      {error && (
+        <p className="error" role="alert">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
 export function Delivery() {
   const c = useCampus();
   const [tab, T] = useState<
-      "ready" | "picked" | "delivering" | "done" | "history" | "review"
+      "ready" | "runs" | "picked" | "delivering" | "done" | "history" | "review"
     >("ready"),
     [vendor, G] = useState(""),
     [slotFilter, SL] = useState(""),
@@ -26,13 +172,25 @@ export function Delivery() {
     [code, K] = useState(""),
     [partner, P] = useState(""),
     [gateOrder, GO] = useState<Data | null>(null),
-    [sharing, S] = useState<string | null>(null);
+    [sharing, S] = useState<string | null>(null),
+    [delayBatch, DB] = useState<Data | null>(null),
+    [delayReason, DR] = useState("Food preparation delayed"),
+    [delayMinutes, DM] = useState(10),
+    [delayNotes, DN] = useState(""),
+    [unavailOrder, UO] = useState<Data | null>(null),
+    [holdingLoc, HL] = useState("Main Gate Security Desk");
   const watchRef = useRef<number | null>(null);
 
-  function stopShare() {
+  function stopShare(batchId?: string) {
     if (watchRef.current !== null && navigator.geolocation) {
       navigator.geolocation.clearWatch(watchRef.current);
       watchRef.current = null;
+    }
+    const target = batchId || sharing;
+    if (target) {
+      api("delivery/location", { batch: target, status: "stopped" }).catch(
+        () => {},
+      );
     }
     S(null);
   }
@@ -40,44 +198,64 @@ export function Delivery() {
 
   async function sendLocation(
     id: string,
-    lat: number,
-    lng: number,
-    accuracy?: number,
+    payload: {
+      status: "live" | "denied" | "unavailable" | "stopped";
+      lat?: number;
+      lng?: number;
+      accuracy?: number;
+      simulated?: boolean;
+      reason?: string;
+    },
   ) {
     try {
-      await api("delivery/location", { batch: id, lat, lng, accuracy });
+      await api("delivery/location", { batch: id, ...payload });
     } catch (e) {
       c.toast((e as Error).message);
-      stopShare();
+      stopShare(id);
     }
   }
 
   function toggleShare(id: string) {
     if (sharing === id) {
-      stopShare();
-      c.toast("Live GPS sharing stopped.");
+      stopShare(id);
+      c.toast("Location sharing stopped.");
       return;
     }
     stopShare();
     if (!navigator.geolocation) {
-      S(id);
-      sendLocation(id, 17.0895, 82.0668);
-      c.toast("Sharing campus GPS coordinates.");
+      void sendLocation(id, {
+        status: "unavailable",
+        reason: "Browser geolocation unsupported",
+      });
+      c.toast("Location temporarily unavailable in this browser.");
       return;
     }
     S(id);
     watchRef.current = navigator.geolocation.watchPosition(
       (pos) => {
-        sendLocation(
-          id,
-          pos.coords.latitude,
-          pos.coords.longitude,
-          pos.coords.accuracy,
-        );
+        void sendLocation(id, {
+          status: "live",
+          lat: pos.coords.latitude,
+          lng: pos.coords.longitude,
+          accuracy: pos.coords.accuracy,
+        });
       },
-      () => {
-        sendLocation(id, 17.0895, 82.0668);
-        c.toast("Browser GPS unavailable; sent campus coordinates.");
+      (err) => {
+        const denied = err?.code === 1;
+        void sendLocation(id, {
+          status: denied ? "denied" : "unavailable",
+          reason: err?.message,
+        });
+        c.toast(
+          denied
+            ? "Location permission denied. Live GPS not shared."
+            : "Location temporarily unavailable.",
+        );
+        if (watchRef.current !== null) {
+          navigator.geolocation.clearWatch(watchRef.current);
+          watchRef.current = null;
+        }
+        S(null);
       },
       { enableHighAccuracy: true, maximumAge: 5000, timeout: 10000 },
     );
@@ -158,29 +336,49 @@ export function Delivery() {
       </p>
       <div className="stats">
         <Stat
-          label="Confirmed"
-          value={stats.confirmed ?? confirmedOrders.length}
-        />
-        <Stat
-          label="Preparing"
-          value={stats.preparing ?? preparingOrders.length}
-        />
-        <Stat
-          label="Ready for pickup"
+          label="Orders ready at canteens"
           value={stats.ready ?? readyOrders.length}
         />
-        <Stat label="Picked up" value={stats.pickedUp ?? pickedUpOrders.length} />
         <Stat
-          label="Delivering"
-          value={stats.delivering ?? deliveringOrders.length}
+          label="Canteens waiting"
+          value={
+            stats.readyCanteens ??
+            new Set(readyOrders.map((o) => o.vendor_id)).size
+          }
+        />
+        <Stat
+          label="Packets to collect"
+          value={
+            stats.packetsToCollect ??
+            readyOrders.reduce(
+              (n, o) =>
+                n + o.packets.filter((pk: Data) => !pk.verified_at).length,
+              0,
+            )
+          }
+        />
+        <Stat
+          label="Packets collected"
+          value={stats.packetsCollected ?? 0}
+        />
+        <Stat
+          label="Active delivery runs"
+          value={stats.activeRuns ?? batches.length}
+        />
+        <Stat
+          label="Pending handovers"
+          value={
+            stats.pendingHandovers ??
+            deliveringOrders.filter((o) => o.status === 6).length
+          }
         />
         <Stat
           label="Delivered today"
           value={stats.deliveredToday ?? deliveredTodayOrders.length}
         />
         <Stat
-          label="Previous history"
-          value={stats.previousHistory ?? previousHistoryOrders.length}
+          label="Delayed deliveries"
+          value={stats.delayedDeliveries ?? 0}
         />
       </div>
 
@@ -190,6 +388,12 @@ export function Delivery() {
           onClick={() => T("ready")}
         >
           Ready for pickup ({readyOrders.length})
+        </button>
+        <button
+          className={tab === "runs" ? "active" : ""}
+          onClick={() => T("runs")}
+        >
+          Building runs ({batches.filter((b) => b.orders.some((o: Data) => o.status >= 2 && o.status < 7)).length})
         </button>
         <button
           className={tab === "picked" ? "active" : ""}
@@ -251,27 +455,171 @@ export function Delivery() {
         </label>
       </div>
 
-      {!shown.length && (
-        <Empty>
-          {list.length
-            ? `No matching orders for the selected filters (${list.length} total in this tab).`
-            : tab === "ready"
-              ? confirmedOrders.length + preparingOrders.length > 0
-                ? `No orders ready yet. ${confirmedOrders.length} confirmed and ${preparingOrders.length} preparing at canteens.`
-                : "No orders waiting for pickup at any canteen."
-              : tab === "picked"
-                ? "No picked-up orders awaiting departure."
-                : tab === "delivering"
-                  ? "No orders currently out for delivery."
-                  : tab === "done"
-                    ? "No deliveries completed today yet."
-                    : tab === "history"
-                      ? "No previous delivery history."
-                      : "No previous-day orders need review."}
-        </Empty>
-      )}
+      {tab === "runs" ? (
+        <div className="panel">
+          {!batches.filter((b) =>
+            b.orders.some((o: Data) => o.status >= 2 && o.status < 7),
+          ).length ? (
+            <Empty>No active building delivery runs right now.</Empty>
+          ) : (
+            batches
+              .filter((b) =>
+                b.orders.some((o: Data) => o.status >= 2 && o.status < 7),
+              )
+              .map((b) => {
+                const activeInBatch = b.orders.filter(
+                  (x: Data) => x.status >= 0 && x.status < 7,
+                );
+                const minStatus = Math.min(
+                  ...activeInBatch.map((x: Data) => x.status),
+                );
+                const together =
+                  activeInBatch.length > 0 &&
+                  activeInBatch.every((x: Data) => x.status === minStatus);
+                return (
+                  <article className="packet-row" key={b.id}>
+                    <div className="between">
+                      <div>
+                        <span className="eyebrow">
+                          <MapPin size={13} aria-hidden="true" /> {b.building} (
+                          {b.point})
+                        </span>
+                        <h3>
+                          {activeInBatch.length}{" "}
+                          {activeInBatch.length === 1 ? "order" : "orders"} ·{" "}
+                          {b.packets}{" "}
+                          {b.packets === 1 ? "packet" : "packets"} ·{" "}
+                          {b.canteens?.length || 1}{" "}
+                          {(b.canteens?.length || 1) === 1
+                            ? "canteen"
+                            : "canteens"}
+                        </h3>
+                      </div>
+                      <span className={"pill " + (b.delayed ? "red" : "green")}>
+                        {b.delayed ? "Delayed" : `Due ${b.expectedDeliveryTime || b.slot}`}
+                      </span>
+                    </div>
+                    <small>
+                      {niceDate(b.date)} · {b.slot} · Verified {b.verified} of{" "}
+                      {b.packets} packets
+                    </small>
+                    {b.canteens?.length > 0 && (
+                      <div className="packet-codes">
+                        {b.canteens.map((ct: Data) => (
+                          <span key={ct.id}>
+                            <Store size={12} aria-hidden="true" /> {ct.name}:{" "}
+                            {ct.verifiedPackets}/{ct.totalPackets} pkts
+                            {ct.remainingPickups > 0
+                              ? ` (${ct.remainingPickups} ready)`
+                              : ""}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    <div className="actions">
+                      {minStatus >= 3 && minStatus < 6 && (
+                        <button
+                          type="button"
+                          className={
+                            "btn small " + (sharing === b.id ? "dark" : "outline")
+                          }
+                          onClick={() => toggleShare(b.id)}
+                        >
+                          <Navigation size={14} aria-hidden="true" />
+                          {sharing === b.id ? "Stop live GPS" : "Share live GPS"}
+                        </button>
+                      )}
+                      {together && minStatus >= 3 && minStatus < 6 && (
+                        <button
+                          className="btn primary small"
+                          disabled={c.busy}
+                          onClick={() =>
+                            c.act(
+                              "delivery/route",
+                              { batch: b.id, from: minStatus },
+                              minStatus === 3
+                                ? "Marked on the way."
+                                : minStatus === 4
+                                  ? "Marked arrived at collection point."
+                                  : "Students notified for collection.",
+                            )
+                          }
+                        >
+                          <Flag size={15} aria-hidden="true" />
+                          {minStatus === 3
+                            ? `Start delivery to ${b.building}`
+                            : minStatus === 4
+                              ? `Mark arrived at ${b.building}`
+                              : `Notify ${b.building} students`}
+                        </button>
+                      )}
+                      {minStatus < 3 && (
+                        <button
+                          type="button"
+                          className="btn outline small"
+                          onClick={() => T("ready")}
+                        >
+                          Verify canteen pickups ({activeInBatch.filter((x: Data) => x.status === 2).length} ready)
+                        </button>
+                      )}
+                      {b.activeDelay ? (
+                        <button
+                          type="button"
+                          className="btn outline small"
+                          disabled={c.busy}
+                          onClick={() =>
+                            c.act(
+                              "delivery/delay-resolve",
+                              { batch: b.id },
+                              "Active delay warning resolved.",
+                            )
+                          }
+                        >
+                          Resolve delay
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="btn outline small"
+                          onClick={() => {
+                            DB(b);
+                            DR("Food preparation delayed");
+                            DM(10);
+                            DN("");
+                          }}
+                        >
+                          <AlertTriangle size={14} aria-hidden="true" /> Report delay
+                        </button>
+                      )}
+                    </div>
+                  </article>
+                );
+              })
+          )}
+        </div>
+      ) : (
+        <>
+          {!shown.length && (
+            <Empty>
+              {list.length
+                ? `No matching orders for the selected filters (${list.length} total in this tab).`
+                : tab === "ready"
+                  ? confirmedOrders.length + preparingOrders.length > 0
+                    ? `No orders ready yet. ${confirmedOrders.length} confirmed and ${preparingOrders.length} preparing at canteens.`
+                    : "No orders waiting for pickup at any canteen."
+                  : tab === "picked"
+                    ? "No picked-up orders awaiting departure."
+                    : tab === "delivering"
+                      ? "No orders currently out for delivery."
+                      : tab === "done"
+                        ? "No deliveries completed today yet."
+                        : tab === "history"
+                          ? "No previous delivery history."
+                          : "No previous-day orders need review."}
+            </Empty>
+          )}
 
-      <div className="panel">
+          <div className="panel">
         {shown.map((o) => {
           const b = o.batchMeta;
           const batchActive = b.orders.filter((x: Data) => x.status < 7);
@@ -290,8 +638,14 @@ export function Delivery() {
                 <Pill n={o.status} />
               </div>
               <p>
-                {o.lines.reduce((n: number, l: Data) => n + l.qty, 0)} meals (
-                {o.lines.map((l: Data) => l.qty + " × " + l.name).join(", ")})
+                {(() => {
+                  const totalMeals = o.lines.reduce(
+                    (n: number, l: Data) => n + l.qty,
+                    0,
+                  );
+                  return `${totalMeals} ${totalMeals === 1 ? "meal" : "meals"}`;
+                })()}{" "}
+                ({o.lines.map((l: Data) => l.qty + " × " + l.name).join(", ")})
               </p>
               <small>
                 <MapPin size={13} /> Deliver to: <strong>{o.building}</strong> (
@@ -301,49 +655,87 @@ export function Delivery() {
               {o.route === "gate" && (
                 <small>Main gate handover from outside partner</small>
               )}
-              <div className="packet-codes">
-                {o.packets.map((p: Data) => (
-                  <span key={p.code}>
-                    {p.verified_at ? (
-                      <Check size={13} />
-                    ) : (
-                      <ScanLine size={13} />
-                    )}{" "}
-                    {p.code}
-                  </span>
-                ))}
-              </div>
-              <div className="actions">
+                <div className="packet-codes">
+                  {o.packets.map((p: Data) => (
+                    <span key={p.code}>
+                      {p.verified_at ? (
+                        <Check size={13} aria-hidden="true" />
+                      ) : (
+                        <ScanLine size={13} aria-hidden="true" />
+                      )}{" "}
+                      {p.code}
+                    </span>
+                  ))}
+                </div>
                 {o.status === 2 && (
-                  <>
-                    <button
-                      className="btn primary small"
-                      disabled={c.busy}
-                      onClick={() => {
-                        if (o.route === "gate") {
-                          GO(o);
-                          P("");
-                        } else {
-                          c.act(
-                            "delivery/pickup",
-                            { order: o.id },
-                            `Order ${o.id} marked picked up from ${o.vendor}.`,
-                          );
-                        }
-                      }}
-                    >
-                      <PackageCheck size={15} />
-                      Order picked up
-                    </button>
-                    <button
-                      className="btn outline small"
-                      onClick={() => prompt(o, true)}
-                    >
-                      <ScanLine size={15} />
-                      Verify packet QR
-                    </button>
-                  </>
+                  <small>
+                    Expected packets = {o.packets.length} · Verified ={" "}
+                    {o.packets.filter((p: Data) => p.verified_at).length} ·
+                    Remaining ={" "}
+                    {o.packets.filter((p: Data) => !p.verified_at).length}
+                  </small>
                 )}
+                <div className="actions">
+                  {o.status === 2 && (() => {
+                    const remainingCount = o.packets.filter(
+                      (p: Data) => !p.verified_at,
+                    ).length;
+                    return (
+                      <>
+                        <button
+                          className="btn outline small"
+                          onClick={() => prompt(o, true)}
+                        >
+                          <ScanLine size={15} aria-hidden="true" />
+                          Verify packets ({o.packets.length - remainingCount}/
+                          {o.packets.length})
+                        </button>
+                        <button
+                          className="btn primary small"
+                          disabled={c.busy || remainingCount > 0}
+                          onClick={() => {
+                            if (o.route === "gate") {
+                              GO(o);
+                              P("");
+                            } else {
+                              c.act(
+                                "delivery/pickup",
+                                {
+                                  order: o.id,
+                                  requirePacketVerification: true,
+                                },
+                                `Order ${o.id} marked picked up from ${o.vendor}.`,
+                              );
+                            }
+                          }}
+                        >
+                          <PackageCheck size={15} aria-hidden="true" />
+                          Confirm pickup
+                        </button>
+                        {remainingCount > 0 && (
+                          <button
+                            type="button"
+                            className="text-btn"
+                            disabled={c.busy}
+                            onClick={() => {
+                              if (o.route === "gate") {
+                                GO(o);
+                                P("");
+                              } else {
+                                c.act(
+                                  "delivery/pickup",
+                                  { order: o.id, manualFallback: true },
+                                  `Manual fallback: all ${o.packets.length} packets verified & picked up for ${o.id}.`,
+                                );
+                              }
+                            }}
+                          >
+                            Manual fallback pickup
+                          </button>
+                        )}
+                      </>
+                    );
+                  })()}
                 {o.status >= 3 && o.status < 6 && (
                   <>
                     <button
@@ -388,20 +780,171 @@ export function Delivery() {
                   </>
                 )}
                 {o.status === 6 && (
-                  <button
-                    className="btn primary small"
-                    onClick={() => prompt(o, false)}
-                  >
-                    <ScanLine size={15} />
-                    Verify student code & deliver
-                  </button>
+                  <>
+                    <button
+                      className="btn primary small"
+                      onClick={() => prompt(o, false)}
+                    >
+                      <ScanLine size={15} aria-hidden="true" />
+                      Verify student code & deliver
+                    </button>
+                    <button
+                      type="button"
+                      className="btn outline small"
+                      disabled={c.busy}
+                      onClick={() =>
+                        c.act(
+                          "delivery/unavailable",
+                          { order: o.id, action: "remind" },
+                          `Reminder sent to student for ${o.id}.`,
+                        )
+                      }
+                    >
+                      Send reminder
+                    </button>
+                    <button
+                      type="button"
+                      className="btn outline small"
+                      onClick={() => {
+                        UO(o);
+                        HL("Main Gate Security Desk");
+                      }}
+                    >
+                      Mark unavailable
+                    </button>
+                  </>
                 )}
               </div>
+              {o.uncollected?.status === "unavailable" && (
+                <small className="danger">
+                  Marked unavailable · Held at {o.uncollected.holding_location}
+                </small>
+              )}
             </article>
           );
         })}
-      </div>
+          </div>
+        </>
+      )}
 
+      {delayBatch && (
+        <Modal
+          title={`Report delivery delay · ${delayBatch.building}`}
+          close={() => DB(null)}
+        >
+          <p>
+            {delayBatch.slot} · Current ETA{" "}
+            {delayBatch.expectedDeliveryTime || delayBatch.slot}
+          </p>
+          <label>
+            Delay reason
+            <select
+              value={delayReason}
+              onChange={(e) => DR(e.target.value)}
+            >
+              {[
+                "Food preparation delayed",
+                "Waiting for remaining packets",
+                "Campus gate delay",
+                "Heavy campus movement",
+                "Technical issue",
+                "Other",
+              ].map((r) => (
+                <option key={r} value={r}>
+                  {r}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Additional delay (minutes)
+            <input
+              type="number"
+              min={1}
+              max={120}
+              value={delayMinutes}
+              onChange={(e) => DM(Number(e.target.value) || 10)}
+            />
+          </label>
+          <label>
+            Notes (optional)
+            <input
+              value={delayNotes}
+              onChange={(e) => DN(e.target.value)}
+              placeholder="Optional note for students & staff"
+            />
+          </label>
+          <button
+            className="btn primary full"
+            disabled={c.busy}
+            onClick={async () => {
+              if (
+                await c.act(
+                  "delivery/delay",
+                  {
+                    batch: delayBatch.id,
+                    reason: delayReason,
+                    delayMinutes,
+                    notes: delayNotes,
+                  },
+                  "Delay reported and students notified.",
+                )
+              )
+                DB(null);
+            }}
+          >
+            Notify students & staff
+          </button>
+        </Modal>
+      )}
+      {unavailOrder && (
+        <Modal
+          title={`Student unavailable · ${unavailOrder.id}`}
+          close={() => UO(null)}
+        >
+          <p>
+            Other students in this run continue normally. Move this meal to an
+            authorised holding location for late collection verification.
+          </p>
+          <label>
+            Authorised holding location
+            <select
+              value={holdingLoc}
+              onChange={(e) => HL(e.target.value)}
+            >
+              {[
+                "Main Gate Security Desk",
+                "Canteen Holding Counter",
+                "Student Affairs Helpdesk",
+              ].map((loc) => (
+                <option key={loc} value={loc}>
+                  {loc}
+                </option>
+              ))}
+            </select>
+          </label>
+          <button
+            className="btn primary full"
+            disabled={c.busy}
+            onClick={async () => {
+              if (
+                await c.act(
+                  "delivery/unavailable",
+                  {
+                    order: unavailOrder.id,
+                    action: "mark_unavailable",
+                    holdingLocation: holdingLoc,
+                  },
+                  `Order ${unavailOrder.id} recorded at ${holdingLoc}.`,
+                )
+              )
+                UO(null);
+            }}
+          >
+            Record uncollected meal
+          </button>
+        </Modal>
+      )}
       {gateOrder && (
         <Modal
           title="Confirm pickup from outside partner"
@@ -437,62 +980,117 @@ export function Delivery() {
         </Modal>
       )}
 
-      {verify && (
-        <Modal
-          title={
-            verify.packet
-              ? "Verify packet label"
-              : "Verify student collection code"
-          }
-          close={() => V(null)}
-        >
-          <p>{verify.o.id}</p>
-          <label>
-            {verify.packet ? "Packet code" : "Student collection code"}
-            <input
-              value={code}
-              onChange={(e) => K(e.target.value)}
-              placeholder={
+      {verify && (() => {
+        const liveOrder =
+          allOrders.find((x) => x.id === verify.o.id) || verify.o;
+        const totalPkts = liveOrder.packets?.length || 0;
+        const verifiedPkts =
+          liveOrder.packets?.filter((p: Data) => p.verified_at).length || 0;
+        const remainingPkts = Math.max(0, totalPkts - verifiedPkts);
+        const missingDishes = (liveOrder.lines || []).filter((l: Data) =>
+          (liveOrder.packets || []).some(
+            (pk: Data) => !pk.verified_at && pk.line_id === l.id,
+          ),
+        );
+        return (
+          <Modal
+            title={
+              verify.packet
+                ? `Verify packets · ${liveOrder.id}`
+                : `Verify student collection · ${liveOrder.id}`
+            }
+            close={() => V(null)}
+          >
+            <p>
+              <strong>{liveOrder.vendor}</strong> → {liveOrder.building} (
+              {liveOrder.point})
+            </p>
+            {verify.packet && (
+              <div className="totals">
+                <span>
+                  Expected packets<b>{totalPkts}</b>
+                </span>
+                <span>
+                  Verified packets<b>{verifiedPkts}</b>
+                </span>
+                <span className="grand">
+                  Remaining packets<b>{remainingPkts}</b>
+                </span>
+              </div>
+            )}
+            {verify.packet && missingDishes.length > 0 && (
+              <div className="notice">
+                <AlertTriangle size={15} aria-hidden="true" />
+                <span>
+                  Missing:{" "}
+                  {missingDishes
+                    .map((l: Data) => `${l.qty} × ${l.name}`)
+                    .join(", ")}
+                </span>
+              </div>
+            )}
+            <CameraQRScanner
+              activeLabel={
                 verify.packet
-                  ? "Scan or enter packet code"
-                  : "Enter student code or QR value"
+                  ? "Camera active — point at packet QR label"
+                  : "Camera active — point at student collection QR"
               }
+              onDetect={(scanned) => {
+                K(scanned);
+              }}
             />
-          </label>
-          {verify.packet && verify.o.route === "gate" && (
             <label>
-              Outside partner reference
+              {verify.packet
+                ? "Packet QR code (manual fallback)"
+                : "Student collection code or QR value"}
               <input
-                value={partner}
-                onChange={(e) => P(e.target.value)}
-                placeholder="Partner name or gate reference"
+                value={code}
+                onChange={(e) => K(e.target.value)}
+                placeholder={
+                  verify.packet
+                    ? "Scan or enter packet code"
+                    : "Enter student code or QR value"
+                }
               />
             </label>
-          )}
-          <button
-            className="btn primary full"
-            disabled={c.busy || !code.trim()}
-            onClick={async () => {
-              if (
-                await c.act(
-                  verify.packet ? "delivery/packet" : "delivery/handoff",
-                  {
-                    order: verify.o.id,
-                    code,
-                    fromPartner: partner,
-                  },
-                  verify.packet
-                    ? "Packet verified."
-                    : "Handover verified and completed.",
-                )
-              )
-                V(null);
-            }}
-          >
-            Confirm verification
-          </button>
-        </Modal>
-      )}
+            {verify.packet && liveOrder.route === "gate" && (
+              <label>
+                Outside partner reference
+                <input
+                  value={partner}
+                  onChange={(e) => P(e.target.value)}
+                  placeholder="Partner name or gate reference"
+                />
+              </label>
+            )}
+            <div className="sticky-action">
+              <button
+                className="btn primary full"
+                disabled={c.busy || !code.trim()}
+                onClick={async () => {
+                  const okRes = await c.act(
+                    verify.packet ? "delivery/packet" : "delivery/handoff",
+                    {
+                      order: liveOrder.id,
+                      code,
+                      fromPartner: partner,
+                    },
+                    verify.packet
+                      ? "Packet verified."
+                      : "Handover verified and completed.",
+                  );
+                  if (okRes) {
+                    K("");
+                    if (!verify.packet || remainingPkts <= 1) V(null);
+                  }
+                }}
+              >
+                Confirm verification
+              </button>
+            </div>
+          </Modal>
+        );
+      })()}
     </div>
   );
 }

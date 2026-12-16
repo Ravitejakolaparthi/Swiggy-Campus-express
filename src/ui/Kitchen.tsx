@@ -218,6 +218,8 @@ export function Kitchen() {
     [payTo, PT] = useState("");
   const all: Data[] = c.overview.orders || [];
   const stats = c.overview.stats || {};
+  const workload = c.overview.workload || null;
+  const stockHistory: Data[] = c.overview.stockHistory || [];
   const mine = c.catalog.menu.filter(
       (m: Data) => m.vendor_id === c.user?.vendor_id,
     ),
@@ -407,6 +409,79 @@ export function Kitchen() {
         {mine.filter((m: Data) => m.enabled && m.stock > 0).length} available
         menu items
       </p>
+      {workload && (
+        <div className="notice">
+          <div>
+            <span
+              className={
+                "pill " +
+                (workload.paused || workload.status === "OVERLOADED"
+                  ? "red"
+                  : workload.status === "BUSY"
+                    ? "orange"
+                    : "green")
+              }
+            >
+              {workload.paused ? "PAUSED" : workload.status}
+            </span>{" "}
+            <span>{workload.reason}</span>
+          </div>
+          <div className="actions">
+            <button
+              type="button"
+              className="btn outline small"
+              disabled={c.busy}
+              onClick={() =>
+                c.act(
+                  "canteen/config",
+                  {
+                    staffCount: workload.staffCount + 1,
+                    parallelCapacity: workload.parallelCapacity + 2,
+                  },
+                  "Kitchen staff capacity increased.",
+                )
+              }
+            >
+              Staff: {workload.staffCount} (+1)
+            </button>
+            {workload.paused ? (
+              <button
+                type="button"
+                className="btn primary small"
+                disabled={c.busy}
+                onClick={() =>
+                  c.act(
+                    "canteen/config",
+                    { action: "pause", resume: true },
+                    `${vendor.name} reopened for ordering.`,
+                  )
+                }
+              >
+                Resume kitchen
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="btn outline small"
+                disabled={c.busy}
+                onClick={() =>
+                  c.act(
+                    "canteen/config",
+                    {
+                      action: "pause",
+                      durationMinutes: 15,
+                      pauseReason: "Lunch rush catch-up",
+                    },
+                    `${vendor.name} paused for 15 minutes.`,
+                  )
+                }
+              >
+                Pause 15m
+              </button>
+            )}
+          </div>
+        </div>
+      )}
       <div className="tabs">
         {[
           "Preparation",
@@ -426,7 +501,7 @@ export function Kitchen() {
             {k === "Menu management" && lowStock > 0
               ? `Menu management (${lowStock} low)`
               : k === "Preparation" && totalFresh > 0
-                ? `Preparation (${totalFresh} meals)`
+                ? `Preparation (${totalFresh} ${totalFresh === 1 ? "meal" : "meals"})`
                 : k === "Pickup & handoff"
                   ? `Pickup & handoff (${pickupReady.length} ready)`
                   : k === "Needs review"
@@ -607,8 +682,9 @@ export function Kitchen() {
                       </div>
                       <h3>{s.label}</h3>
                       <small>
-                        {slotOrders.length} orders · {readyCount} ready for
-                        pickup
+                        {slotOrders.length}{" "}
+                        {slotOrders.length === 1 ? "order" : "orders"} ·{" "}
+                        {readyCount} ready for pickup
                       </small>
                       <small>
                         {Object.entries(bhavans)
@@ -623,7 +699,7 @@ export function Kitchen() {
                             c.act(
                               "canteen/batch",
                               { orders: pendingIds, target: 2 },
-                              `Marked all ${pendingIds.length} orders in ${s.label} ready for pickup.`,
+                              `Marked all ${pendingIds.length} ${pendingIds.length === 1 ? "order" : "orders"} in ${s.label} ready for pickup.`,
                             )
                           }
                         >
@@ -678,7 +754,9 @@ export function Kitchen() {
                       {o.slot} (Deadline {formatTime(o.start_min)} ·{" "}
                       {(o.priority || computePrepPriority(o)).urgency}) ·{" "}
                       {o.packets.filter((pk: Data) => pk.packed_at).length} of{" "}
-                      {o.packets.length} packets packed · Placed{" "}
+                      {o.packets.length}{" "}
+                      {o.packets.length === 1 ? "packet" : "packets"} packed ·
+                      Placed{" "}
                       {formatCampusTime(o.created_at)}
                     </small>
                     <small>
@@ -1326,12 +1404,34 @@ export function Kitchen() {
                     onClick={() =>
                       c.act(
                         "canteen/menu",
-                        { action: "quick", id: m.id, enabled: !m.enabled },
-                        m.enabled ? `${m.name} paused.` : `${m.name} enabled.`,
+                        m.paused
+                          ? { action: "pause", id: m.id, resume: true }
+                          : {
+                              action: "pause",
+                              id: m.id,
+                              durationMinutes: 15,
+                              pauseReason: "Temporary prep pause",
+                            },
+                        m.paused
+                          ? `${m.name} resumed.`
+                          : `${m.name} paused for 15 min.`,
                       )
                     }
                   >
-                    {m.enabled ? "Pause" : "Enable"}
+                    {m.paused ? "Resume" : "Pause 15m"}
+                  </button>
+                  <button
+                    className="btn outline small"
+                    disabled={c.busy}
+                    onClick={() =>
+                      c.act(
+                        "canteen/menu",
+                        { action: "quick", id: m.id, enabled: !m.enabled },
+                        m.enabled ? `${m.name} disabled.` : `${m.name} enabled.`,
+                      )
+                    }
+                  >
+                    {m.enabled ? "Disable" : "Enable"}
                   </button>
                   <button className="btn dark small" onClick={() => M(m)}>
                     Edit
@@ -1340,6 +1440,40 @@ export function Kitchen() {
               </div>
             ))}
           </div>
+          {stockHistory.length > 0 && (
+            <div className="panel">
+              <h3>Recent stock changes</h3>
+              {stockHistory.map((sc: Data) => (
+                <div className="ledger-line" key={sc.id}>
+                  <div>
+                    <b>
+                      {sc.item_name} ({sc.delta > 0 ? `+${sc.delta}` : sc.delta})
+                    </b>
+                    <small>
+                      {sc.reason} · {formatCampusTime(sc.at)}
+                    </small>
+                  </div>
+                  {!sc.undone_by && !String(sc.reason).startsWith("Undo:") ? (
+                    <button
+                      className="btn outline small"
+                      disabled={c.busy}
+                      onClick={() =>
+                        c.act(
+                          "canteen/menu",
+                          { action: "undo", changeId: sc.id },
+                          `Undid stock change for ${sc.item_name}.`,
+                        )
+                      }
+                    >
+                      Undo
+                    </button>
+                  ) : (
+                    <small>{sc.undone_by ? "Undone" : "Undo entry"}</small>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
         </>
       )}
       {tab === "Canteen assistant" && (
@@ -1426,12 +1560,14 @@ export function Kitchen() {
                     <b>{m.name}</b>
                     <small>
                       {forecast
-                        ? forecast.days + " historical service days"
-                        : "No completed history"}
+                        ? `Avg ${forecast.typical}/day (${forecast.days} days) · Booked ${booked} · Unreserved stock ${m.stock}`
+                        : `Booked ${booked} · Stock ${m.stock} · No completed history`}
                     </small>
                   </div>
                   <b>
-                    {est === null ? "Insufficient history" : est + " estimated"}
+                    {est === null
+                      ? "Insufficient history"
+                      : `${est} additional · ${Math.max(0, est - m.stock) > 0 ? `${Math.max(0, est - m.stock)} shortage` : "Stock OK"}`}
                   </b>
                   {(m.stock < 8 || (est !== null && est >= m.stock)) && (
                     <span className="pill orange">

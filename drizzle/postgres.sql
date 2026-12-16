@@ -10,7 +10,7 @@ CREATE TABLE IF NOT EXISTS points(id TEXT PRIMARY KEY,building_id TEXT NOT NULL 
 --> statement-breakpoint
 CREATE TABLE IF NOT EXISTS slots(id TEXT PRIMARY KEY,label TEXT NOT NULL,start_min INTEGER NOT NULL,end_min INTEGER NOT NULL,cutoff INTEGER NOT NULL);
 --> statement-breakpoint
-CREATE TABLE IF NOT EXISTS vendors(id TEXT PRIMARY KEY,name TEXT NOT NULL,kind TEXT NOT NULL,location TEXT NOT NULL,route TEXT NOT NULL,capacity INTEGER NOT NULL,rowid BIGSERIAL);
+CREATE TABLE IF NOT EXISTS vendors(id TEXT PRIMARY KEY,name TEXT NOT NULL,kind TEXT NOT NULL,location TEXT NOT NULL,route TEXT NOT NULL,capacity INTEGER NOT NULL,staff_count INTEGER NOT NULL DEFAULT 3,parallel_capacity INTEGER NOT NULL DEFAULT 6,packing_min INTEGER NOT NULL DEFAULT 4,paused_until TEXT,pause_reason TEXT,direct_pickup INTEGER NOT NULL DEFAULT 1,rowid BIGSERIAL);
 --> statement-breakpoint
 CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY,email TEXT UNIQUE NOT NULL,pass_hash TEXT NOT NULL,name TEXT NOT NULL,role TEXT NOT NULL,vendor_id TEXT REFERENCES vendors(id),building_id TEXT REFERENCES buildings(id),slot_id TEXT REFERENCES slots(id));
 --> statement-breakpoint
@@ -18,7 +18,7 @@ CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY,user_id TEXT NOT NULL
 --> statement-breakpoint
 CREATE TABLE IF NOT EXISTS passes(user_id TEXT PRIMARY KEY REFERENCES users(id),balance INTEGER NOT NULL CHECK(balance>=0));
 --> statement-breakpoint
-CREATE TABLE IF NOT EXISTS menu(id TEXT PRIMARY KEY,vendor_id TEXT NOT NULL REFERENCES vendors(id),name TEXT NOT NULL,category TEXT NOT NULL,veg INTEGER NOT NULL,price INTEGER NOT NULL CHECK(price>0),stock INTEGER NOT NULL CHECK(stock>=0),prep INTEGER NOT NULL,enabled INTEGER NOT NULL DEFAULT 1,archived INTEGER NOT NULL DEFAULT 0,slots TEXT NOT NULL,image TEXT NOT NULL,rating TEXT NOT NULL,description TEXT NOT NULL,rowid BIGSERIAL);
+CREATE TABLE IF NOT EXISTS menu(id TEXT PRIMARY KEY,vendor_id TEXT NOT NULL REFERENCES vendors(id),name TEXT NOT NULL,category TEXT NOT NULL,veg INTEGER NOT NULL,price INTEGER NOT NULL CHECK(price>0),stock INTEGER NOT NULL CHECK(stock>=0),prep INTEGER NOT NULL,enabled INTEGER NOT NULL DEFAULT 1,archived INTEGER NOT NULL DEFAULT 0,slots TEXT NOT NULL,image TEXT NOT NULL,rating TEXT NOT NULL,description TEXT NOT NULL,paused_until TEXT,pause_reason TEXT,rowid BIGSERIAL);
 --> statement-breakpoint
 CREATE TABLE IF NOT EXISTS batches(id TEXT PRIMARY KEY,point_id TEXT NOT NULL REFERENCES points(id),slot_id TEXT NOT NULL REFERENCES slots(id),service_date TEXT NOT NULL,partner_id TEXT NOT NULL REFERENCES users(id),departed INTEGER NOT NULL DEFAULT 0,exception TEXT,rowid BIGSERIAL);
 --> statement-breakpoint
@@ -83,5 +83,23 @@ ALTER TABLE lines ADD COLUMN IF NOT EXISTS packed_qty INTEGER NOT NULL DEFAULT 0
 ALTER TABLE packets ADD COLUMN IF NOT EXISTS packed_at TEXT;
 --> statement-breakpoint
 ALTER TABLE packets ADD COLUMN IF NOT EXISTS packed_by TEXT REFERENCES users(id);
+--> statement-breakpoint
+CREATE TABLE IF NOT EXISTS stock_changes(id TEXT PRIMARY KEY,menu_id TEXT NOT NULL REFERENCES menu(id),vendor_id TEXT NOT NULL REFERENCES vendors(id),delta INTEGER NOT NULL,reason TEXT NOT NULL,actor TEXT NOT NULL REFERENCES users(id),at TEXT NOT NULL,undone_by TEXT);
+--> statement-breakpoint
+ALTER TABLE vendors ADD COLUMN IF NOT EXISTS staff_count INTEGER NOT NULL DEFAULT 3;
+--> statement-breakpoint
+ALTER TABLE vendors ADD COLUMN IF NOT EXISTS parallel_capacity INTEGER NOT NULL DEFAULT 6;
+--> statement-breakpoint
+ALTER TABLE vendors ADD COLUMN IF NOT EXISTS packing_min INTEGER NOT NULL DEFAULT 4;
+--> statement-breakpoint
+ALTER TABLE vendors ADD COLUMN IF NOT EXISTS paused_until TEXT;
+--> statement-breakpoint
+ALTER TABLE vendors ADD COLUMN IF NOT EXISTS pause_reason TEXT;
+--> statement-breakpoint
+ALTER TABLE vendors ADD COLUMN IF NOT EXISTS direct_pickup INTEGER NOT NULL DEFAULT 1;
+--> statement-breakpoint
+ALTER TABLE menu ADD COLUMN IF NOT EXISTS paused_until TEXT;
+--> statement-breakpoint
+ALTER TABLE menu ADD COLUMN IF NOT EXISTS pause_reason TEXT;
 
 COMMIT;

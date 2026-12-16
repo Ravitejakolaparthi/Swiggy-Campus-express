@@ -1,6 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { CheckCircle2, ShoppingBag, X, RefreshCcw } from "lucide-react";
+import {
+  CheckCircle2,
+  ShoppingBag,
+  X,
+  RefreshCcw,
+  Home,
+  Search,
+  Sparkles,
+  ReceiptText,
+  UserRound,
+} from "lucide-react";
 import { Context } from "./context";
 import { api } from "./api";
 import { Header, Footer, Login, Modal } from "./common";
@@ -17,7 +27,7 @@ import {
 import "./styles.css";
 const route = () => location.hash.slice(1) || "home";
 const staff = ["canteen", "delivery", "admin"];
-const personal = ["pass", "orders", "assistant"];
+const personal = ["pass", "orders", "assistant", "profile"];
 const defaultRoute = (r: string) => (staff.includes(r) ? r : "home");
 function App() {
   const [editing, edit] = useState<Data | null>(null);
@@ -34,7 +44,12 @@ function App() {
     [failure, F] = useState(""),
     [busy, B] = useState(false),
     [kitchen, K] = useState(""),
-    [liveState, L] = useState<"live" | "reconnecting">("live"),
+    [liveState, L] = useState<"connected" | "reconnecting" | "offline">(
+      typeof navigator !== "undefined" && !navigator.onLine
+        ? "offline"
+        : "connected",
+    ),
+    [lastUpdated, LU] = useState<string>(""),
     [waking, W] = useState(false);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
       undefined,
@@ -44,7 +59,19 @@ function App() {
     after = useRef(""),
     pendingItem = useRef<{ id: string; qty: number } | null>(null),
     locking = useRef(false),
-    lastNotif = useRef("");
+    lastNotif = useRef(""),
+    orderSnapshots = useRef<
+      Map<
+        string,
+        {
+          status: number;
+          paymentStatus: string;
+          updatedAt: string;
+          delayId: string;
+          unavailable: boolean;
+        }
+      >
+    >(new Map());
   function toast(message: string) {
     E(message);
     clearTimeout(toastTimer.current);
@@ -84,28 +111,33 @@ function App() {
     const data = session.user ? await api(session.user.role + "/overview") : {};
     if (seq !== generation.current) return;
     const id = session.user?.id || "";
+    const role = session.user?.role || "";
+    const snapOrders: Data[] =
+      role === "delivery"
+        ? data.orders ||
+          data.batches?.flatMap((b: Data) => b.orders || []) ||
+          []
+        : data.orders || [];
     if (owner.current !== id) {
       owner.current = id;
       lastNotif.current =
-        session.user?.role === "student"
-          ? data.notifications?.[0]?.id || ""
-          : session.user?.role === "canteen"
-            ? String(
-                data.orders?.filter((o: Data) => o.status === 0).length || 0,
-              )
-            : session.user?.role === "delivery"
-              ? String(
-                  data.batches?.reduce(
-                    (n: number, b: Data) =>
-                      n + b.orders.filter((o: Data) => o.status === 2).length,
-                    0,
-                  ) || 0,
-                )
-              : "";
+        role === "student" ? data.notifications?.[0]?.id || "" : "";
+      orderSnapshots.current = new Map(
+        snapOrders.map((o: Data) => [
+          o.id,
+          {
+            status: Number(o.status),
+            paymentStatus: String(o.payment_status || ""),
+            updatedAt: String(o.updated_at || ""),
+            delayId: String(o.activeDelay?.id || ""),
+            unavailable: o.uncollected?.status === "unavailable",
+          },
+        ]),
+      );
       Q({});
       edit(null);
       A(false);
-    } else if (session.user?.role === "student") {
+    } else if (role === "student") {
       const latest = data.notifications?.[0];
       if (latest && latest.id !== lastNotif.current) {
         lastNotif.current = latest.id;
@@ -120,27 +152,61 @@ function App() {
           } catch {}
         }
       }
-    } else if (session.user?.role === "canteen") {
-      const pending =
-        data.orders?.filter((o: Data) => o.status === 0).length || 0;
-      if (pending > Number(lastNotif.current || 0))
-        toast("New student order received in kitchen!");
-      lastNotif.current = String(pending);
-    } else if (session.user?.role === "delivery") {
-      const ready =
-        data.batches?.reduce(
-          (n: number, b: Data) =>
-            n + b.orders.filter((o: Data) => o.status === 2).length,
-          0,
-        ) || 0;
-      if (ready > Number(lastNotif.current || 0))
-        toast("New order packed and ready for pickup!");
-      lastNotif.current = String(ready);
+    } else if (role === "canteen" || role === "delivery" || role === "admin") {
+      const updates: string[] = [];
+      const nextMap = new Map<
+        string,
+        {
+          status: number;
+          paymentStatus: string;
+          updatedAt: string;
+          delayId: string;
+          unavailable: boolean;
+        }
+      >();
+      for (const o of snapOrders) {
+        const cur = {
+          status: Number(o.status),
+          paymentStatus: String(o.payment_status || ""),
+          updatedAt: String(o.updated_at || ""),
+          delayId: String(o.activeDelay?.id || ""),
+          unavailable: o.uncollected?.status === "unavailable",
+        };
+        nextMap.set(o.id, cur);
+        const prev = orderSnapshots.current.get(o.id);
+        if (!prev) {
+          if (role !== "delivery" || cur.status === 2) {
+            updates.push(`New order ${o.id}`);
+          }
+        } else if (prev.status !== cur.status) {
+          if (cur.status === -1) updates.push(`Order ${o.id} cancelled`);
+          else if (role === "delivery" && cur.status === 2)
+            updates.push(`Order ${o.id} ready for pickup`);
+          else if (cur.status === 3) updates.push(`Order ${o.id} picked up`);
+          else if (cur.status === 7) updates.push(`Order ${o.id} collected`);
+        } else if (prev.paymentStatus !== cur.paymentStatus) {
+          updates.push(`Payment/refund updated on ${o.id}`);
+        } else if (cur.delayId && prev.delayId !== cur.delayId) {
+          updates.push(`Delay reported on ${o.id}`);
+        } else if (cur.unavailable && !prev.unavailable) {
+          updates.push(`Student unavailable for ${o.id}`);
+        } else if (prev.updatedAt !== cur.updatedAt) {
+          updates.push(`Order ${o.id} modified`);
+        }
+      }
+      orderSnapshots.current = nextMap;
+      if (updates.length) toast(updates.slice(0, 2).join(" · "));
     }
     U(session.user);
     C(catalog);
     O(data);
     F("");
+    LU(
+      new Date().toLocaleTimeString("en-IN", {
+        hour: "2-digit",
+        minute: "2-digit",
+      }),
+    );
   }, []);
   useEffect(() => {
     const wakeTimer = setTimeout(() => W(true), 3000);
@@ -163,14 +229,25 @@ function App() {
     const h = () => P(route()),
       vis = () => {
         if (!document.hidden) refresh().catch((e) => F(e.message));
-      };
+      },
+      onOnline = () => {
+        L("reconnecting");
+        refresh()
+          .then(() => L("connected"))
+          .catch((e) => F(e.message));
+      },
+      onOffline = () => L("offline");
     window.addEventListener("hashchange", h);
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
     document.addEventListener("visibilitychange", vis);
     return () => {
       clearTimeout(wakeTimer);
       clearInterval(id);
       clearTimeout(midnightTimer);
       window.removeEventListener("hashchange", h);
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
       document.removeEventListener("visibilitychange", vis);
     };
   }, [refresh]);
@@ -186,7 +263,7 @@ function App() {
     };
     const es = new EventSource("/api/stream");
     es.onopen = () => {
-      L("live");
+      L(navigator.onLine ? "connected" : "offline");
       if (lost) {
         lost = false;
         refresh().catch((e) => F(e.message));
@@ -194,14 +271,14 @@ function App() {
     };
     es.onerror = () => {
       lost = true;
-      L("reconnecting");
+      L(navigator.onLine ? "reconnecting" : "offline");
     };
     es.addEventListener("sync", onLive);
     es.addEventListener("location", onLive);
     return () => {
       clearTimeout(syncTimer);
       es.close();
-      L("live");
+      L(navigator.onLine ? "connected" : "offline");
     };
   }, [user?.id, refresh]);
   useEffect(() => {
@@ -329,6 +406,14 @@ function App() {
     setQty(id, (cart[id] || 0) + qty);
   }
   const n = Object.values(cart).reduce((a, b) => a + b, 0);
+  const isStaff = Boolean(user && staff.includes(user.role));
+  const showStudentBottomNav = !isStaff;
+  const showFloatingCart = !!n && !cartOpen && user?.role === "student";
+  const cartTotal = Object.entries(cart).reduce(
+    (a, [id, q]) =>
+      a + (cat?.menu.find((m: Data) => m.id === id)?.price || 0) * q,
+    0,
+  );
   const ctx = {
     user,
     catalog: cat || {},
@@ -371,7 +456,13 @@ function App() {
   return (
     <Context.Provider value={ctx}>
       <Header />
-      <main className="wrap">
+      <main
+        className={
+          "wrap" +
+          (showStudentBottomNav ? " with-bottom-nav" : "") +
+          (showFloatingCart ? " with-floating-cart" : "")
+        }
+      >
         {!cat ? (
           failure ? (
             <div className="empty">
@@ -403,10 +494,39 @@ function App() {
                 Updates interrupted. Reconnecting to the campus service…
               </p>
             )}
-            {!failure && user && liveState === "reconnecting" && (
-              <div className="notice" role="status">
-                Live updates disconnected — reconnecting and syncing latest
-                state…
+            {user && (
+              <div className="conn-bar" role="status" aria-live="polite">
+                <span
+                  className={
+                    "pill " +
+                    (liveState === "connected"
+                      ? "green"
+                      : liveState === "reconnecting"
+                        ? "orange"
+                        : "red")
+                  }
+                >
+                  {liveState === "connected"
+                    ? "Connected"
+                    : liveState === "reconnecting"
+                      ? "Reconnecting…"
+                      : "Offline"}
+                </span>
+                {lastUpdated && <small>Last updated {lastUpdated}</small>}
+                {(liveState !== "connected" || failure) && (
+                  <button
+                    type="button"
+                    className="btn outline small"
+                    onClick={() => {
+                      L("reconnecting");
+                      refresh()
+                        .then(() => L("connected"))
+                        .catch((e) => F(e.message));
+                    }}
+                  >
+                    <RefreshCcw size={13} aria-hidden="true" /> Retry
+                  </button>
+                )}
               </div>
             )}
             {page === "home" && (
@@ -436,6 +556,12 @@ function App() {
                 {page === "pass" && <Pass />}
                 {page === "orders" && <Orders />}
                 {page === "assistant" && <Assistant />}
+                {page === "profile" && (
+                  <>
+                    <Profile />
+                    <Pass />
+                  </>
+                )}
               </>
             )}
             {user?.role === page && (
@@ -552,19 +678,46 @@ function App() {
           </div>
         </Modal>
       )}
-      {!!n && !cartOpen && user?.role === "student" && (
-        <button className="floating-cart" onClick={() => A(true)}>
-          <ShoppingBag size={18} />
-          {n} {n === 1 ? "item" : "items"} ·{" "}
-          {rupees(
-            Object.entries(cart).reduce(
-              (a, [id, q]) =>
-                a + (cat?.menu.find((m: Data) => m.id === id)?.price || 0) * q,
-              0,
-            ),
-          )}
+      {showFloatingCart && (
+        <button
+          className="floating-cart"
+          onClick={() => A(true)}
+          aria-label={`View bag, ${n} ${n === 1 ? "item" : "items"}, ${rupees(cartTotal)}`}
+        >
+          <span className="floating-cart-info">
+            <ShoppingBag size={18} />
+            <span>
+              {n} {n === 1 ? "item" : "items"} · {rupees(cartTotal)}
+            </span>
+          </span>
           <b>View bag</b>
         </button>
+      )}
+      {showStudentBottomNav && (
+        <nav className="bottom-nav" aria-label="Student navigation">
+          {[
+            { id: "home", label: "Home", Icon: Home },
+            { id: "menu", label: "Search", Icon: Search },
+            { id: "assistant", label: "AI Assistant", Icon: Sparkles },
+            { id: "orders", label: "My Orders", Icon: ReceiptText },
+            { id: "profile", label: "Profile", Icon: UserRound },
+          ].map(({ id, label, Icon }) => {
+            const active =
+              page === id || (id === "profile" && page === "pass");
+            return (
+              <button
+                key={id}
+                type="button"
+                className={active ? "active" : ""}
+                aria-current={active ? "page" : undefined}
+                onClick={() => go(id)}
+              >
+                <Icon size={20} aria-hidden="true" />
+                <span>{label}</span>
+              </button>
+            );
+          })}
+        </nav>
       )}
       {alert && (
         <div className="toast" role="status">

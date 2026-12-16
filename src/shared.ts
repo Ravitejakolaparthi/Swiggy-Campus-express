@@ -177,6 +177,54 @@ export function getStockRestorationInfo(o: {
   };
 }
 
+export function filterCatalogMenu<T extends Record<string, any>>(
+  menu: T[],
+  opts: {
+    query?: string;
+    diet?: "all" | "veg" | "nonveg";
+    category?: string;
+    budgetOnly?: boolean;
+    maxPrice?: number | null;
+    vendor?: string;
+    maxPrep?: number | null;
+    availableOnly?: boolean;
+    slotId?: string;
+  },
+): T[] {
+  const q = (opts.query || "").trim().toLowerCase();
+  return menu.filter((m) => {
+    if (q) {
+      const hay = `${m.name || ""} ${m.vendor || ""} ${m.category || ""} ${m.description || ""}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    if (opts.vendor && m.vendor_id !== opts.vendor) return false;
+    if (opts.category && opts.category !== "All meals" && m.category !== opts.category) {
+      return false;
+    }
+    if (opts.diet === "veg") {
+      if (m.veg !== 1 && m.veg !== true) return false;
+    } else if (opts.diet === "nonveg") {
+      if (m.veg !== 0 && m.veg !== false) return false;
+    }
+    if (opts.budgetOnly && Number(m.price) > 80) return false;
+    if (opts.maxPrice !== undefined && opts.maxPrice !== null && Number(m.price) > opts.maxPrice) {
+      return false;
+    }
+    if (opts.maxPrep !== undefined && opts.maxPrep !== null && Number(m.prep) > opts.maxPrep) {
+      return false;
+    }
+    if (opts.availableOnly) {
+      if (!(Number(m.stock) > 0 && Number(m.enabled) === 1 && !m.paused)) {
+        return false;
+      }
+    }
+    if (opts.slotId) {
+      if (!String(m.slots || "").split(",").includes(opts.slotId)) return false;
+    }
+    return true;
+  });
+}
+
 export type OrderBucket =
   | "today"
   | "upcoming"

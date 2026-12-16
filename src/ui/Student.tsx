@@ -33,6 +33,7 @@ import {
   Stat,
 } from "./common";
 import {
+  campusClock,
   paymentStatusLabel,
   resolveOrderSchedule,
   rupees,
@@ -44,13 +45,21 @@ export function Profile() {
     u = c.user!;
   const [edit, setEdit] = useState(false);
   const b = c.catalog.buildings.find((r: Data) => r.id === u.building_id),
-    s = c.catalog.slots.find((r: Data) => r.id === u.slot_id);
+    point = c.catalog.points?.find((p: Data) => p.building_id === b.id),
+    nextSlot =
+      c.catalog.slots.find((r: Data) => r.id === c.catalog.nextSlotId) ||
+      c.catalog.slots.find((r: Data) => !r.expired) ||
+      c.catalog.slots.find((r: Data) => r.id === u.slot_id);
   const [building, B] = useState(b.id),
-    [slot, S] = useState(s.id);
+    [slot, S] = useState(nextSlot?.id || u.slot_id);
   const active =
     c.overview.orders?.filter(
       (o: Data) => o.status >= 0 && o.status < 7 && !o.overdue,
     ) || [];
+  const currentActive = active[0] || null;
+  const currentMin = campusClock().minute;
+  const minsToPreorder =
+    nextSlot && !nextSlot.expired ? Number(nextSlot.cutoff) - currentMin : 0;
   const [alerts, setAlerts] = useState(
     typeof Notification !== "undefined"
       ? Notification.permission
@@ -65,7 +74,8 @@ export function Profile() {
           </div>
           <h1>Welcome back, {u.name.split(" ")[0]}</h1>
           <p>
-            {u.name} · {c.catalog.colleges[0].name}
+            {u.name} · {c.catalog.colleges[0].name} · {b.name}
+            {point ? ` (${point.name})` : ""}
           </p>
         </div>
         <button className="btn outline" onClick={() => setEdit(true)}>
@@ -77,7 +87,9 @@ export function Profile() {
       <div className="student-strip">
         <span>
           <Clock3 />
-          {niceDate(s.date)} · {s.label}
+          {nextSlot && !nextSlot.expired
+            ? `${niceDate(nextSlot.date)} · ${nextSlot.label} (${minsToPreorder} min left to preorder)`
+            : "All preorder slots closed for today"}
         </span>
         <button onClick={() => c.go("pass")}>
           <Ticket />
@@ -85,7 +97,39 @@ export function Profile() {
         </button>
         <button onClick={() => c.go("orders")}>
           <ShoppingBag />
-          {active.length} active orders
+          {currentActive
+            ? `${currentActive.id} · ${stages[currentActive.status]}`
+            : `${active.length} active ${active.length === 1 ? "order" : "orders"}`}
+        </button>
+      </div>
+      <div className="actions">
+        <button
+          type="button"
+          className="btn primary"
+          onClick={() => {
+            if (Object.keys(c.cart).length > 0) c.openCart();
+            else c.go("menu");
+          }}
+        >
+          Order Now
+        </button>
+        <button
+          type="button"
+          className="btn dark"
+          onClick={() =>
+            document
+              .getElementById("menu")
+              ?.scrollIntoView({ behavior: "smooth" }) || c.go("menu")
+          }
+        >
+          Pre-order Lunch
+        </button>
+        <button
+          type="button"
+          className="btn outline"
+          onClick={() => c.go("orders")}
+        >
+          Order Again
         </button>
       </div>
       {c.overview.notifications?.[0] && (
@@ -545,6 +589,9 @@ export function Checkout({ close }: { close: () => void }) {
     ),
     [simOutcome, SO] = useState<"success" | "pending" | "failed">("success"),
     [pendingPay, PP] = useState<Data | null>(null),
+    [orderMode, OM] = useState<"preorder" | "now">("preorder"),
+    [pickupMode, PKM] = useState<"delivery" | "direct">("delivery"),
+    [orderNowInfo, ONI] = useState<Data | null>(null),
     [err, E] = useState(""),
     [sending, F] = useState(false);
   const key = useRef(crypto.randomUUID());
@@ -556,6 +603,27 @@ export function Checkout({ close }: { close: () => void }) {
       qty,
     }))
     .filter((l) => l.m);
+  useEffect(() => {
+    if (orderMode !== "now" || !lines.length) {
+      ONI(null);
+      return;
+    }
+    let alive = true;
+    api("student/order-now-check", {
+      items: lines.map((l) => ({ id: l.m.id, qty: l.qty })),
+      building,
+      point: pick?.id,
+      slot,
+      pickupMode,
+    })
+      .then((res) => {
+        if (alive) ONI(res);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [orderMode, pickupMode, building, slot, JSON.stringify(activeBag)]);
   const total = lines.reduce((a, l) => a + l.m.price * l.qty, 0),
     points = c.catalog.points.filter((p: Data) => p.building_id === building),
     pick = points.find((p: Data) => p.id === point) || points[0],
@@ -617,17 +685,17 @@ export function Checkout({ close }: { close: () => void }) {
               </div>
               <div className="stepper">
                 <button
-                  aria-label="Decrease quantity"
+                  aria-label={`Decrease ${m.name} quantity`}
                   onClick={() => updateQty(m.id, qty - 1)}
                 >
-                  <Minus size={14} />
+                  <Minus size={14} aria-hidden="true" />
                 </button>
-                {qty}
+                <span>{qty}</span>
                 <button
-                  aria-label="Increase quantity"
+                  aria-label={`Increase ${m.name} quantity`}
                   onClick={() => updateQty(m.id, qty + 1)}
                 >
-                  <Plus size={14} />
+                  <Plus size={14} aria-hidden="true" />
                 </button>
               </div>
               <b>{rupees(m.price * qty)}</b>
@@ -680,7 +748,109 @@ export function Checkout({ close }: { close: () => void }) {
               </select>
             </label>
           </div>
-          {allSlotsClosed ? (
+          {!c.editing && (
+            <div className="chips" role="radiogroup" aria-label="Order mode">
+              <button
+                type="button"
+                className={"chip" + (orderMode === "preorder" ? " on" : "")}
+                onClick={() => OM("preorder")}
+              >
+                Preorder for lunch slot
+              </button>
+              <button
+                type="button"
+                className={"chip" + (orderMode === "now" ? " on" : "")}
+                onClick={() => {
+                  OM("now");
+                  if (c.catalog.activeBreak) S(c.catalog.activeBreak.id);
+                }}
+              >
+                Order Now (during lunch break)
+              </button>
+            </div>
+          )}
+          {orderMode === "now" && (
+            <div className="chips" role="radiogroup" aria-label="Pickup mode">
+              <button
+                type="button"
+                className={"chip" + (pickupMode === "delivery" ? " on" : "")}
+                onClick={() => PKM("delivery")}
+              >
+                Deliver to building
+              </button>
+              <button
+                type="button"
+                className={"chip" + (pickupMode === "direct" ? " on" : "")}
+                onClick={() => PKM("direct")}
+              >
+                Direct canteen pickup
+              </button>
+            </div>
+          )}
+          {orderMode === "now" && orderNowInfo ? (
+            orderNowInfo.feasible ? (
+              <div className="notice">
+                <Clock3 size={16} />
+                <span>
+                  <strong>Order Now ready in ~{orderNowInfo.totalLeadMin} min</strong>{" "}
+                  (Kitchen wait {orderNowInfo.kitchenWaitMin}m + Prep{" "}
+                  {orderNowInfo.foodPrepMin}m + Pack {orderNowInfo.packingMin}m
+                  {orderNowInfo.travelMin > 0
+                    ? ` + Travel ${orderNowInfo.travelMin}m`
+                    : ""}
+                  ) · Collect by{" "}
+                  {formatTime(orderNowInfo.expectedCollectionMin)} (Break ends{" "}
+                  {formatTime(orderNowInfo.breakEndMin)}).
+                </span>
+              </div>
+            ) : (
+              <div className="error" role="alert">
+                <p>{orderNowInfo.reason}</p>
+                {orderNowInfo.alternatives?.directPickup?.supported && (
+                  <button
+                    type="button"
+                    className="btn outline small"
+                    onClick={() => PKM("direct")}
+                  >
+                    Switch to direct canteen pickup (ready ~
+                    {formatTime(
+                      orderNowInfo.alternatives.directPickup
+                        .expectedCollectionMin,
+                    )}
+                    )
+                  </button>
+                )}
+                {orderNowInfo.alternatives?.nextAvailableSlot && (
+                  <button
+                    type="button"
+                    className="btn outline small"
+                    onClick={() => {
+                      OM("preorder");
+                      S(orderNowInfo.alternatives.nextAvailableSlot.id);
+                    }}
+                  >
+                    Switch to {orderNowInfo.alternatives.nextAvailableSlot.label}
+                  </button>
+                )}
+                {orderNowInfo.alternatives?.fasterDishes?.length > 0 && (
+                  <small>
+                    Faster options:{" "}
+                    {orderNowInfo.alternatives.fasterDishes
+                      .map((d: Data) => `${d.name} (${d.vendor}, ${d.prep}m)`)
+                      .join(" · ")}
+                  </small>
+                )}
+                {orderNowInfo.alternatives?.lessBusyCanteens?.length > 0 && (
+                  <small>
+                    Less busy canteens:{" "}
+                    {orderNowInfo.alternatives.lessBusyCanteens
+                      .map((v: Data) => `${v.name} (~${v.waitMin}m wait)`)
+                      .join(" · ")}
+                  </small>
+                )}
+              </div>
+            )
+          ) : allSlotsClosed ? (
             <p className="error" role="alert">
               All preorder slots for today have closed.
             </p>
@@ -871,93 +1041,101 @@ export function Checkout({ close }: { close: () => void }) {
               {err}
             </div>
           )}
-          <button
-            disabled={
-              sending ||
-              slotExpired ||
-              allSlotsClosed ||
-              (paymentMethod === "pass" && total > balance)
-            }
-            className="btn primary full"
-            onClick={async () => {
-              if (sending) return;
-              const recheck = resolveOrderSchedule({
-                slots: c.catalog.slots || [],
-                slotId: slot,
-              });
-              if (recheck.allClosed || recheck.slotExpired || s?.expired) {
-                E(
-                  "This lunch slot has closed for today. Choose an upcoming slot.",
-                );
-                return;
-              }
-              F(true);
-              E("");
-              try {
-                const r = await api("student/checkout", {
-                  items: lines.map((l) => ({ id: l.m.id, qty: l.qty })),
-                  college: "aditya",
-                  building,
-                  slot,
-                  point: pick.id,
-                  date: s.date,
-                  total,
-                  note,
-                  paymentMethod,
-                  simulateOutcome:
-                    paymentMethod === "online" ? simOutcome : undefined,
-                  confirmed: true,
-                  replaceOrder: c.editing?.id,
-                  requestKey: key.current,
-                });
-                if (r.payment_status === "pending" && !r.id) {
-                  PP(r);
-                  c.toast("Simulated payment is pending.");
-                  return;
-                }
-                PP(null);
-                if (c.editing) c.discardEdit();
-                else c.clear();
-                await c.refresh();
-                close();
-                c.go("orders");
-                c.toast("Order " + r.id + " confirmed.");
-              } catch (e) {
-                E((e as Error).message);
-                await c.refresh();
-              } finally {
-                F(false);
-              }
-            }}
-          >
-            {sending
-              ? "Confirming…"
-              : allSlotsClosed
-                ? "All slots closed for today"
-                : slotExpired
-                  ? "Slot closed — choose another slot"
-                  : paymentMethod === "online"
-                    ? "Pay " + rupees(total) + " online"
-                    : total > balance
-                      ? "Insufficient pass balance"
-                      : c.editing
-                        ? "Confirm modified order (" + rupees(total) + ")"
-                        : "Confirm & pay " + rupees(total)}
-          </button>
-          {paymentMethod === "pass" && total > balance && (
+          <div className="sticky-action">
             <button
-              type="button"
-              className="btn outline full"
-              onClick={() => {
-                close();
-                c.go("pass");
+              disabled={
+                sending ||
+                (orderMode === "now"
+                  ? !orderNowInfo?.feasible
+                  : slotExpired || allSlotsClosed) ||
+                (paymentMethod === "pass" && total > balance)
+              }
+              className="btn primary full"
+              onClick={async () => {
+                if (sending) return;
+                if (orderMode === "preorder") {
+                  const recheck = resolveOrderSchedule({
+                    slots: c.catalog.slots || [],
+                    slotId: slot,
+                  });
+                  if (recheck.allClosed || recheck.slotExpired || s?.expired) {
+                    E(
+                      "This lunch slot has closed for today. Choose an upcoming slot.",
+                    );
+                    return;
+                  }
+                }
+                F(true);
+                E("");
+                try {
+                  const r = await api("student/checkout", {
+                    items: lines.map((l) => ({ id: l.m.id, qty: l.qty })),
+                    college: "aditya",
+                    building,
+                    slot,
+                    point: pick.id,
+                    date: s.date,
+                    total,
+                    note,
+                    orderMode,
+                    pickupMode,
+                    paymentMethod,
+                    simulateOutcome:
+                      paymentMethod === "online" ? simOutcome : undefined,
+                    confirmed: true,
+                    replaceOrder: c.editing?.id,
+                    requestKey: key.current,
+                  });
+                  if (r.payment_status === "pending" && !r.id) {
+                    PP(r);
+                    c.toast("Simulated payment is pending.");
+                    return;
+                  }
+                  PP(null);
+                  if (c.editing) c.discardEdit();
+                  else c.clear();
+                  await c.refresh();
+                  close();
+                  c.go("orders");
+                  c.toast("Order " + r.id + " confirmed.");
+                } catch (e) {
+                  E((e as Error).message);
+                  await c.refresh();
+                } finally {
+                  F(false);
+                }
               }}
             >
-              {c.overview.firstPassClaimed
-                ? "Recharge Campus Pass"
-                : "Buy Campus Pass (Pay ₹1,000 → Get ₹1,200)"}
+              {sending
+                ? "Confirming…"
+                : allSlotsClosed
+                  ? "All slots closed for today"
+                  : slotExpired
+                    ? "Slot closed — choose another slot"
+                    : paymentMethod === "online"
+                      ? "Pay " + rupees(total) + " online"
+                      : total > balance
+                        ? "Insufficient pass balance"
+                        : c.editing
+                          ? "Confirm modified order (" + rupees(total) + ")"
+                          : "Confirm & pay " + rupees(total)}
             </button>
-          )}
+            {paymentMethod === "pass" && total > balance && (
+              <button
+                type="button"
+                className="btn outline full"
+                style={{ marginTop: 8 }}
+                onClick={() => {
+                  close();
+                  c.go("pass");
+                }}
+              >
+                {c.overview.firstPassClaimed
+                  ? "Recharge Campus Pass"
+                  : "Buy Campus Pass (Pay ₹1,000 → Get ₹1,200)"}
+              </button>
+            )}
+          </div>
         </>
       )}
     </Modal>
@@ -968,6 +1146,7 @@ export function Orders() {
   const [filter, set] = useState("All"),
     [selected, S] = useState<string | null>(null),
     [support, U] = useState<string | null>(null),
+    [reportCat, RC] = useState("Late delivery"),
     [report, R] = useState(""),
     [cancel, C] = useState<string | null>(null),
     [cancelReason, CR] = useState(""),
@@ -1213,8 +1392,46 @@ export function Orders() {
                 {o.payment_method === "online"
                   ? "Online payment"
                   : "Campus Pass"}{" "}
-                · {paymentStatusLabel(o.payment_status)}
+                · {paymentStatusLabel(o.payment_status)} · Expected arrival{" "}
+                {formatTime(o.start_min)} · Last update{" "}
+                {formatCampusTime(o.updated_at)}
               </small>
+              {(o.activeDelay || o.priority?.urgency === "Delayed" || o.exception) && (
+                <div className="error" role="status">
+                  {o.activeDelay
+                    ? `Delivery delayed (${o.activeDelay.reason}) · Previous ETA ${formatTime(o.activeDelay.previous_eta_min)}, updated ETA ${formatTime(o.activeDelay.updated_eta_min)}`
+                    : o.exception
+                      ? `Route update: ${o.exception}`
+                      : "Delayed: kitchen or route is running behind schedule."}
+                </div>
+              )}
+              {o.uncollected?.status === "unavailable" && (
+                <div className="notice" role="status">
+                  <strong>Held for late collection:</strong> You were
+                  unavailable at the collection point. Collect order {o.id} from{" "}
+                  <strong>{o.uncollected.holding_location}</strong>.
+                </div>
+              )}
+              {o.live_location && (
+                <small>
+                  {o.live_location.status === "live"
+                    ? `${o.live_location.simulated ? "Simulated Demo Location" : "Live GPS"}: ${Number(o.live_location.lat).toFixed(4)}, ${Number(o.live_location.lng).toFixed(4)} (${formatCampusTime(o.live_location.updatedAt)})`
+                    : o.live_location.status === "stale"
+                      ? `Last known location (stale · ${formatCampusTime(o.live_location.updatedAt)})`
+                      : o.live_location.status === "denied"
+                        ? "Partner GPS: Location permission denied"
+                        : o.live_location.status === "unavailable"
+                          ? "Partner GPS: Location temporarily unavailable"
+                          : "Partner GPS: Location sharing stopped"}
+                </small>
+              )}
+              {o.status === 6 && (
+                <div className="notice">
+                  <strong>Ready for collection!</strong> Show code{" "}
+                  <strong className="ref">{o.secret}</strong> at {o.building} ·{" "}
+                  {o.point}.
+                </div>
+              )}
               {o.status >= 0 && o.status < 3 && (
                 <small>
                   <Clock3 size={14} />{" "}
@@ -1226,7 +1443,7 @@ export function Orders() {
                       ? "Kitchen is preparing your order (~" +
                         Math.max(...o.lines.map((l: Data) => l.prep || 10)) +
                         " min)"
-                      : "Packed & ready for delivery partner pickup"}
+                      : "Packed & ready for delivery pickup"}
                 </small>
               )}
               {o.live_location && o.status >= 3 && o.status < 7 && (
@@ -1246,19 +1463,72 @@ export function Orders() {
                 </div>
               )}
               <div className="tracking">
-                {stages.map((s, i) => (
-                  <div className={i <= o.status ? "done" : ""} key={s}>
-                    <i>{i <= o.status ? <Check size={12} /> : null}</i>
-                    <span>{s}</span>
-                    {o.events.find((e: Data) => e.status === i) && (
-                      <small>
-                        {formatCampusTime(
-                          o.events.find((e: Data) => e.status === i).at,
-                        )}
-                      </small>
-                    )}
-                  </div>
-                ))}
+                {(() => {
+                  const allPacketsPacked =
+                    o.packets?.length > 0 &&
+                    o.packets.every((pk: Data) => Boolean(pk.packed_at));
+                  const milestones: {
+                    label: string;
+                    done: boolean;
+                    at?: string | null;
+                  }[] = [
+                    {
+                      label: "Order confirmed",
+                      done: o.status >= 0,
+                      at: o.events.find((e: Data) => e.status === 0)?.at,
+                    },
+                    {
+                      label: "Preparing",
+                      done: o.status >= 1,
+                      at: o.events.find((e: Data) => e.status === 1)?.at,
+                    },
+                    {
+                      label: "Packed",
+                      done: o.status >= 2 || allPacketsPacked,
+                      at:
+                        o.packets?.find((pk: Data) => pk.packed_at)
+                          ?.packed_at ||
+                        o.events.find((e: Data) => e.status === 2)?.at,
+                    },
+                    {
+                      label: "Ready for delivery pickup",
+                      done: o.status >= 2,
+                      at: o.events.find((e: Data) => e.status === 2)?.at,
+                    },
+                    {
+                      label: "Picked up by delivery partner",
+                      done: o.status >= 3,
+                      at: o.events.find((e: Data) => e.status === 3)?.at,
+                    },
+                    {
+                      label: "On the way",
+                      done: o.status >= 4,
+                      at: o.events.find((e: Data) => e.status === 4)?.at,
+                    },
+                    {
+                      label: "Arrived at collection point",
+                      done: o.status >= 5,
+                      at: o.events.find((e: Data) => e.status === 5)?.at,
+                    },
+                    {
+                      label: "Ready for student collection",
+                      done: o.status >= 6,
+                      at: o.events.find((e: Data) => e.status === 6)?.at,
+                    },
+                    {
+                      label: "Collected by student",
+                      done: o.status >= 7,
+                      at: o.events.find((e: Data) => e.status === 7)?.at,
+                    },
+                  ];
+                  return milestones.map((m) => (
+                    <div className={m.done ? "done" : ""} key={m.label}>
+                      <i>{m.done ? <Check size={12} /> : null}</i>
+                      <span>{m.label}</span>
+                      {m.at && <small>{formatCampusTime(m.at)}</small>}
+                    </div>
+                  ));
+                })()}
               </div>
               {o.status >= 0 && o.status < 7 && (
                 <div className="qr-panel">
@@ -1355,6 +1625,27 @@ export function Orders() {
         <Modal title="Report an order issue" close={() => U(null)}>
           <p>{support}</p>
           <label>
+            Complaint category
+            <select
+              value={reportCat}
+              onChange={(e) => RC(e.target.value)}
+            >
+              {[
+                "Late delivery",
+                "Incorrect food",
+                "Missing items",
+                "Food quality",
+                "Payment problem",
+                "Refund problem",
+                "Other",
+              ].map((cat) => (
+                <option key={cat} value={cat}>
+                  {cat}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
             Describe the issue
             <textarea
               value={report}
@@ -1369,14 +1660,16 @@ export function Orders() {
               if (
                 await c.act(
                   "student/support",
-                  { order: support, message: report },
-                  "Support report recorded.",
+                  { order: support, category: reportCat, message: report },
+                  "Complaint submitted for review.",
                 )
-              )
+              ) {
                 U(null);
+                R("");
+              }
             }}
           >
-            Submit report
+            Submit complaint
           </button>
         </Modal>
       )}
@@ -1422,6 +1715,35 @@ export function Orders() {
           </button>
         </Modal>
       )}
+      {(c.overview.tickets || []).length > 0 && (
+        <section className="panel" style={{ marginTop: 18 }}>
+          <h2>My complaints</h2>
+          {(c.overview.tickets || []).map((tk: Data) => (
+            <div className="ledger-line" key={tk.id}>
+              <div>
+                <b className="ref">{tk.order_id}</b> · <b>{tk.category || "Other"}</b>
+                <small>{tk.message}</small>
+                {tk.response && <small>Admin response: {tk.response}</small>}
+                {tk.resolution_note && (
+                  <small>Resolution: {tk.resolution_note}</small>
+                )}
+              </div>
+              <span
+                className={
+                  "pill " +
+                  (tk.status === "Resolved" || tk.status === "Closed"
+                    ? "green"
+                    : tk.status === "Assigned" || tk.status === "Under review"
+                      ? "blue"
+                      : "orange")
+                }
+              >
+                {tk.status || "Submitted"}
+              </span>
+            </div>
+          ))}
+        </section>
+      )}
       <button className="text-btn" onClick={() => c.go("pass")}>
         View pass transactions
       </button>
@@ -1432,7 +1754,12 @@ export function Assistant() {
   const c = useCampus();
   const [messages, M] = useState<Data[]>([]),
     [text, T] = useState(""),
-    [busy, B] = useState(false);
+    [busy, B] = useState(false),
+    [detailItem, setDetailItem] = useState<{
+      dish: Data;
+      msg: Data;
+    } | null>(null),
+    [qtyMap, setQtyMap] = useState<Record<string, number>>({});
   const bottom = useRef<HTMLDivElement>(null);
   async function ask(q: string) {
     if (!q.trim() || busy) return;
@@ -1463,10 +1790,13 @@ export function Assistant() {
     if (messages.length)
       bottom.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
   }, [messages, busy]);
+  const latestPrefs = [...messages]
+    .reverse()
+    .find((m) => !m.user && m.appliedPreferences)?.appliedPreferences;
   return (
     <div className="portal ai-page">
       <div className="eyebrow">
-        <Sparkles size={16} /> CAMPUS INTELLIGENCE
+        <Sparkles size={16} aria-hidden="true" /> CAMPUS INTELLIGENCE
       </div>
       <h1>AI Meal Assistant</h1>
       <p className="lead">
@@ -1475,39 +1805,83 @@ export function Assistant() {
       <div className="chat">
         <div className="chat-head">
           <span className="benefit-icon">
-            <Sparkles />
+            <Sparkles aria-hidden="true" />
           </span>
           <div>
             <b>Campus Meal Assistant</b>
-            <small>Live menu and stock</small>
+            <small>Live menu, workload, and Campus Pass</small>
           </div>
           <button
             type="button"
-            className="btn light"
+            className="btn light small"
             style={{ marginLeft: "auto" }}
             disabled={busy || !messages.length}
             onClick={() => {
               M([]);
               T("");
+              setQtyMap({});
             }}
           >
-            New chat
+            Start over
           </button>
         </div>
+        {latestPrefs && (
+          <div className="ai-prefs" aria-label="Active search preferences">
+            {latestPrefs.veg && latestPrefs.veg !== "any" && (
+              <button
+                type="button"
+                className="chip on"
+                disabled={busy}
+                onClick={() =>
+                  ask(
+                    latestPrefs.veg === "veg"
+                      ? "show non-veg or all options"
+                      : "only vegetarian",
+                  )
+                }
+              >
+                {latestPrefs.veg === "veg" ? "Veg only" : "Non-veg"} ✕
+              </button>
+            )}
+            {latestPrefs.budget !== null && (
+              <button
+                type="button"
+                className="chip"
+                disabled={busy}
+                onClick={() =>
+                  ask(`make it under ₹${Math.max(40, latestPrefs.budget - 30)}`)
+                }
+              >
+                Under ₹{latestPrefs.budget} (lower)
+              </button>
+            )}
+            {latestPrefs.people > 1 && (
+              <span className="pill orange">
+                {latestPrefs.people}{" "}
+                {latestPrefs.people === 1 ? "person" : "people"}
+              </span>
+            )}
+            {latestPrefs.buildingName && (
+              <span className="pill blue">{latestPrefs.buildingName}</span>
+            )}
+          </div>
+        )}
         <div className="chat-body" aria-live="polite">
           {!messages.length && (
             <>
               <h2>What sounds good today?</h2>
               <p>
-                Try a request below, then ask “make it for two” or “what else?”
+                Try a request below, then ask “only vegetarian” or “make it under
+                ₹150”
               </p>
               <div className="suggestions">
                 {[
-                  "Suggest vegetarian food under ₹80",
-                  "Show cakes and puffs from Bakery",
-                  "What is my Campus Pass balance & offer?",
-                  "Where is my active order?",
-                  "Lunch for two under ₹250 near Cotton Bhavan",
+                  "Vegetarian lunch under ₹80",
+                  "Lunch for three under ₹300",
+                  "I have only 15 minutes",
+                  "What can I order with my Campus Pass balance?",
+                  "Suggest something like yesterday",
+                  "Find the fastest available fried rice",
                 ].map((q) => (
                   <button key={q} onClick={() => ask(q)}>
                     {q}
@@ -1529,52 +1903,147 @@ export function Assistant() {
                   <p>{m.message}</p>
                   {m.collection && (
                     <small>
-                      <MapPin size={13} /> {m.collection}
+                      <MapPin size={13} aria-hidden="true" /> {m.collection}
                     </small>
                   )}
-                  {m.items?.map((d: Data) => (
-                    <div className="ai-dish" key={d.id}>
-                      <img src={d.image} alt="" />
-                      <div>
-                        <b>{d.name}</b>
-                        <small>
-                          {d.vendor} · {d.prep} min prep
-                        </small>
-                        <b>
-                          {m.quantity} × {rupees(d.price)}
-                          {m.quantity > 1 &&
-                            " = " + rupees(m.quantity * d.price)}
-                        </b>
+                  {m.buildingChoices?.length > 0 && (
+                    <div className="suggestions" style={{ margin: "10px 0" }}>
+                      {m.buildingChoices.map((b: Data) => (
+                        <button
+                          key={b.id}
+                          type="button"
+                          onClick={() => ask(`Near ${b.name}`)}
+                        >
+                          {b.name}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  {m.items?.map((d: Data) => {
+                    const itemQty = qtyMap[d.id] ?? m.quantity ?? 1;
+                    return (
+                      <div className="ai-dish" key={d.id}>
+                        <img src={d.image} alt={d.name} />
+                        <div>
+                          <b>{d.name}</b>
+                          <small>
+                            {d.vendor} · {d.prep}m prep
+                            {d.totalLeadMin
+                              ? ` · ~${d.totalLeadMin}m total`
+                              : ""}
+                            {d.expectedCollectionTime
+                              ? ` · Collect ${d.expectedCollectionTime}`
+                              : ""}
+                          </small>
+                          <b>
+                            {itemQty} × {rupees(d.price)}
+                            {itemQty > 1 && " = " + rupees(itemQty * d.price)}
+                          </b>
+                          {d.remainingPassAfter !== undefined && (
+                            <small>
+                              Pass balance after:{" "}
+                              {rupees(
+                                Math.max(
+                                  0,
+                                  (d.remainingPassAfter ?? 0) +
+                                    ((m.quantity || 1) - itemQty) * d.price,
+                                ),
+                              )}
+                            </small>
+                          )}
+                        </div>
+                        <div className="ai-dish-actions">
+                          <div className="stepper">
+                            <button
+                              type="button"
+                              aria-label={`Decrease ${d.name} quantity`}
+                              onClick={() =>
+                                setQtyMap((prev) => ({
+                                  ...prev,
+                                  [d.id]: Math.max(1, itemQty - 1),
+                                }))
+                              }
+                            >
+                              <Minus size={13} aria-hidden="true" />
+                            </button>
+                            <span>{itemQty}</span>
+                            <button
+                              type="button"
+                              aria-label={`Increase ${d.name} quantity`}
+                              onClick={() =>
+                                setQtyMap((prev) => ({
+                                  ...prev,
+                                  [d.id]: Math.min(d.stock || 10, itemQty + 1),
+                                }))
+                              }
+                            >
+                              <Plus size={13} aria-hidden="true" />
+                            </button>
+                          </div>
+                          <button
+                            type="button"
+                            className="btn outline small"
+                            onClick={() => setDetailItem({ dish: d, msg: m })}
+                          >
+                            Details
+                          </button>
+                          <button
+                            className="add-btn"
+                            aria-label={`Add ${d.name} from ${d.vendor} to bag`}
+                            onClick={async () => {
+                              if (
+                                Object.keys(c.cart).some(
+                                  (id) =>
+                                    c.catalog.menu.find((x: Data) => x.id === id)
+                                      ?.vendor_id !== d.vendor_id,
+                                )
+                              ) {
+                                c.toast(
+                                  "Check out the current kitchen’s bag first.",
+                                );
+                                return;
+                              }
+                              if (
+                                await c.act("student/profile", {
+                                  building: m.building,
+                                  slot: m.slot,
+                                })
+                              ) {
+                                c.add(d.id, itemQty);
+                              }
+                            }}
+                          >
+                            Add <Plus size={14} aria-hidden="true" />
+                          </button>
+                        </div>
                       </div>
+                    );
+                  })}
+                  {m.items?.length > 0 && (
+                    <div className="suggestions" style={{ margin: "8px 0 0" }}>
                       <button
-                        className="add-btn"
-                        onClick={async () => {
-                          if (
-                            Object.keys(c.cart).some(
-                              (id) =>
-                                c.catalog.menu.find((x: Data) => x.id === id)
-                                  ?.vendor_id !== d.vendor_id,
-                            )
-                          ) {
-                            c.toast(
-                              "Check out the current kitchen’s bag first.",
-                            );
-                            return;
-                          }
-                          if (
-                            await c.act("student/profile", {
-                              building: m.building,
-                              slot: m.slot,
-                            })
-                          ) {
-                            c.add(d.id, m.quantity);
-                          }
-                        }}
+                        type="button"
+                        disabled={busy}
+                        onClick={() => ask("Show cheaper options")}
                       >
-                        Add <Plus size={14} />
+                        Show cheaper options
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => ask("Find alternatives")}
+                      >
+                        Find alternatives
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => ask("What are the pickup points and slots?")}
+                      >
+                        Collection details
                       </button>
                     </div>
-                  ))}
+                  )}
                 </>
               )}
             </div>
@@ -1601,10 +2070,85 @@ export function Assistant() {
             disabled={busy || !text.trim()}
             aria-label="Send meal request"
           >
-            <Send size={18} />
+            <Send size={18} aria-hidden="true" />
           </button>
         </form>
       </div>
+      {detailItem && (
+        <Modal
+          title={detailItem.dish.name}
+          close={() => setDetailItem(null)}
+        >
+          <img
+            src={detailItem.dish.image}
+            alt={detailItem.dish.name}
+            style={{
+              width: "100%",
+              maxHeight: "200px",
+              objectFit: "cover",
+              borderRadius: "12px",
+            }}
+          />
+          <div className="summary">
+            <span>
+              Canteen<b>{detailItem.dish.vendor}</b>
+            </span>
+            <span>
+              Category<b>{detailItem.dish.category}</b>
+            </span>
+            <span>
+              Price per person<b>{rupees(detailItem.dish.price)}</b>
+            </span>
+            <span>
+              Quantity<b>{qtyMap[detailItem.dish.id] ?? detailItem.msg.quantity ?? 1}</b>
+            </span>
+            <span>
+              Total cost
+              <b>
+                {rupees(
+                  detailItem.dish.price *
+                    (qtyMap[detailItem.dish.id] ?? detailItem.msg.quantity ?? 1),
+                )}
+              </b>
+            </span>
+            <span>
+              Kitchen prep time<b>{detailItem.dish.prep} min</b>
+            </span>
+            {detailItem.dish.expectedCollectionTime && (
+              <span>
+                Expected collection
+                <b>{detailItem.dish.expectedCollectionTime}</b>
+              </span>
+            )}
+            {detailItem.msg.collection && (
+              <span>
+                Collection point<b>{detailItem.msg.collection}</b>
+              </span>
+            )}
+          </div>
+          <div className="actions">
+            <button
+              type="button"
+              className="btn primary full"
+              onClick={async () => {
+                const q =
+                  qtyMap[detailItem.dish.id] ?? detailItem.msg.quantity ?? 1;
+                if (
+                  await c.act("student/profile", {
+                    building: detailItem.msg.building,
+                    slot: detailItem.msg.slot,
+                  })
+                ) {
+                  c.add(detailItem.dish.id, q);
+                  setDetailItem(null);
+                }
+              }}
+            >
+              Add to bag
+            </button>
+          </div>
+        </Modal>
+      )}
     </div>
   );
 }
