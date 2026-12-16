@@ -139,9 +139,21 @@ test("Portal consistency, previous-day orders, and 11-canteen isolation", async 
         day1Clock,
       );
       await h.ok(
-        "canteen/batch",
+        "canteen/dish-step",
         "canteen",
-        { orders: [extra.id], target: 2 },
+        {
+          menuId: "rice",
+          slot: "evening",
+          date: "2026-12-20",
+          action: "prepare",
+          orders: [extra.id],
+        },
+        day1Clock,
+      );
+      await h.ok(
+        "canteen/pack-packet",
+        "canteen",
+        { order: extra.id, packAll: true },
         day1Clock,
       );
       await h.ok(
@@ -270,11 +282,23 @@ test("Portal consistency, previous-day orders, and 11-canteen isolation", async 
       assert.equal(k.stats.confirmedToday, 2);
       assert.equal(k.dishes.length, 2);
 
-      // Mark o1 ready (status 2) -> excluded from Canteen Assistant dishes!
+      // Prepare & pack o1 (status 2) -> excluded from Canteen Assistant dishes!
       await h.ok(
-        "canteen/batch",
+        "canteen/dish-step",
         "canteen",
-        { orders: [o1.id], target: 2 },
+        {
+          menuId: "rice",
+          slot: "evening",
+          date: "2026-12-21",
+          action: "prepare",
+          orders: [o1.id],
+        },
+        day2Clock,
+      );
+      await h.ok(
+        "canteen/pack-packet",
+        "canteen",
+        { order: o1.id, packAll: true },
         day2Clock,
       );
       k = await h.ok("canteen/overview", "canteen", null, day2Clock);

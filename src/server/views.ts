@@ -240,13 +240,19 @@ export async function studentView(db: D1Database, u: Row) {
       orderView(db, "student", u),
       all(
         db,
-        "SELECT * FROM notifications WHERE student_id=? ORDER BY at DESC,rowid DESC LIMIT 30",
+        "SELECT * FROM notifications WHERE student_id=? ORDER BY at DESC,id DESC LIMIT 30",
         u.id,
       ),
       all(
         db,
         "SELECT id,order_id,message,category,status,assigned_to,response,resolution_note,created_at,updated_at FROM tickets WHERE student_id=? ORDER BY created_at DESC",
         u.id,
+      ).catch(() =>
+        all(
+          db,
+          "SELECT id,order_id,message,created_at FROM tickets WHERE student_id=? ORDER BY created_at DESC",
+          u.id,
+        ),
       ),
       one(db, "SELECT 1 ok FROM ledger WHERE id=?", "firstpass-" + u.id),
     ]);
@@ -528,7 +534,12 @@ export async function adminView(db: D1Database) {
       all(
         db,
         "SELECT t.id,t.order_id,t.message,t.category,t.status,t.assigned_to,t.response,t.resolution_note,t.created_at,t.updated_at,v.name vendor,g.name building FROM tickets t JOIN orders o ON o.id=t.order_id JOIN vendors v ON v.id=o.vendor_id JOIN batches b ON b.id=o.batch_id JOIN points p ON p.id=b.point_id JOIN buildings g ON g.id=p.building_id ORDER BY t.created_at DESC",
-      ).catch(() => []),
+      ).catch(() =>
+        all(
+          db,
+          "SELECT t.id,t.order_id,t.message,t.created_at,v.name vendor,g.name building FROM tickets t JOIN orders o ON o.id=t.order_id JOIN vendors v ON v.id=o.vendor_id JOIN batches b ON b.id=o.batch_id JOIN points p ON p.id=b.point_id JOIN buildings g ON g.id=p.building_id ORDER BY t.created_at DESC",
+        ).catch(() => []),
+      ),
       one(
         db,
         "WITH durations AS (SELECT o.id,(julianday(e2.at)-julianday(e1.at))*1440 prep,(julianday(e5.at)-julianday(e3.at))*1440 delivery,(julianday(e7.at)-julianday(e6.at))*1440 wait,CASE WHEN e5.at IS NULL THEN NULL WHEN datetime(e5.at)<=datetime(b.service_date,'+'||s.start_min||' minutes','-330 minutes') THEN 1.0 ELSE 0.0 END ontime FROM orders o JOIN batches b ON b.id=o.batch_id JOIN slots s ON s.id=b.slot_id LEFT JOIN events e1 ON e1.order_id=o.id AND e1.status=1 LEFT JOIN events e2 ON e2.order_id=o.id AND e2.status=2 LEFT JOIN events e3 ON e3.order_id=o.id AND e3.status=3 LEFT JOIN events e5 ON e5.order_id=o.id AND e5.status=5 LEFT JOIN events e6 ON e6.order_id=o.id AND e6.status=6 LEFT JOIN events e7 ON e7.order_id=o.id AND e7.status=7) SELECT round(avg(prep),1) prep,round(avg(delivery),1) delivery,round(avg(wait),1) wait,round(avg(ontime)*100) ontime,count(prep) prep_n,count(delivery) delivery_n,count(wait) wait_n,count(ontime) ontime_n FROM durations",

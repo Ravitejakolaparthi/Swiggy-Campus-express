@@ -101,5 +101,23 @@ ALTER TABLE vendors ADD COLUMN IF NOT EXISTS direct_pickup INTEGER NOT NULL DEFA
 ALTER TABLE menu ADD COLUMN IF NOT EXISTS paused_until TEXT;
 --> statement-breakpoint
 ALTER TABLE menu ADD COLUMN IF NOT EXISTS pause_reason TEXT;
+--> statement-breakpoint
+ALTER TABLE notifications ADD COLUMN IF NOT EXISTS rowid BIGSERIAL;
+--> statement-breakpoint
+ALTER TABLE tickets ADD COLUMN IF NOT EXISTS category TEXT NOT NULL DEFAULT 'Other';
+--> statement-breakpoint
+ALTER TABLE tickets ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'Submitted';
+--> statement-breakpoint
+ALTER TABLE tickets ADD COLUMN IF NOT EXISTS assigned_to TEXT;
+--> statement-breakpoint
+ALTER TABLE tickets ADD COLUMN IF NOT EXISTS response TEXT;
+--> statement-breakpoint
+ALTER TABLE tickets ADD COLUMN IF NOT EXISTS resolution_note TEXT;
+--> statement-breakpoint
+ALTER TABLE tickets ADD COLUMN IF NOT EXISTS updated_at TEXT;
+--> statement-breakpoint
+CREATE TABLE IF NOT EXISTS delivery_delays(id TEXT PRIMARY KEY,batch_id TEXT NOT NULL REFERENCES batches(id),order_id TEXT,reason TEXT NOT NULL,notes TEXT,previous_eta_min INTEGER,updated_eta_min INTEGER,actor TEXT NOT NULL REFERENCES users(id),active INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL,resolved_at TEXT,resolved_by TEXT);
+--> statement-breakpoint
+CREATE TABLE IF NOT EXISTS uncollected_orders(order_id TEXT PRIMARY KEY REFERENCES orders(id),batch_id TEXT NOT NULL REFERENCES batches(id),student_id TEXT NOT NULL REFERENCES users(id),arrival_at TEXT NOT NULL,wait_minutes INTEGER NOT NULL DEFAULT 10,reminder_sent_at TEXT,unavailable_at TEXT,holding_location TEXT,status TEXT NOT NULL DEFAULT 'waiting',resolved_at TEXT,resolved_by TEXT,resolution_action TEXT,resolution_note TEXT);
 
 COMMIT;
