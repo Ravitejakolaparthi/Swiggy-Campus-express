@@ -1044,9 +1044,21 @@ const menu = [
   ],
 ];
 const ensuredDbs = new WeakSet<object>();
+const seededDbs = new WeakSet<object>();
 async function ensureSchemaExtensions(db: D1Database) {
   if (ensuredDbs.has(db)) return;
   ensuredDbs.add(db);
+  try {
+    await Promise.all([
+      one(db, "SELECT order_id FROM uncollected_orders LIMIT 1"),
+      one(db, "SELECT staff_count, direct_pickup FROM vendors LIMIT 1"),
+      one(db, "SELECT payment_ref, cancel_stage FROM orders LIMIT 1"),
+      one(db, "SELECT packed_qty FROM lines LIMIT 1"),
+      one(db, "SELECT packed_at FROM packets LIMIT 1"),
+      one(db, "SELECT category, status, updated_at FROM tickets LIMIT 1"),
+    ]);
+    return;
+  } catch {}
   for (const ddl of [
     "CREATE TABLE IF NOT EXISTS resolutions(order_id TEXT PRIMARY KEY REFERENCES orders(id),action TEXT NOT NULL,reason TEXT NOT NULL,actor TEXT NOT NULL REFERENCES users(id),at TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS simulated_payments(request_key TEXT PRIMARY KEY,student_id TEXT NOT NULL REFERENCES users(id),status TEXT NOT NULL,payment_ref TEXT NOT NULL,amount INTEGER NOT NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL)",
@@ -1098,9 +1110,12 @@ async function ensureSchemaExtensions(db: D1Database) {
 }
 
 export async function seed(db: D1Database) {
+  if (seededDbs.has(db)) return;
   await ensureSchemaExtensions(db);
-  if (await one(db, "SELECT id FROM seed_versions WHERE id='campus-v1'"))
+  if (await one(db, "SELECT id FROM seed_versions WHERE id='campus-v1'")) {
+    seededDbs.add(db);
     return;
+  }
   const rows: Record<string, Row[]> = {};
   const add = (t: string, cols: string, values: any[]) => {
     (rows[t] ??= []).push(

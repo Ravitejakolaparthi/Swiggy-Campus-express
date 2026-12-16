@@ -10,17 +10,18 @@ import { isPausedNow, loadAllWorkloads } from "./workload";
 export async function catalog(db: D1Database) {
   const at = serverNow();
   const atIso = at.toISOString();
-  const workloads = await loadAllWorkloads(db, at);
-  const [menu, vendors, buildings, points, slots, colleges] = await Promise.all(
-    [
-      "SELECT m.*,v.name vendor,v.location,v.route FROM menu m JOIN vendors v ON m.vendor_id=v.id WHERE m.archived=0 ORDER BY m.rowid",
-      "SELECT * FROM vendors ORDER BY rowid",
-      "SELECT * FROM buildings ORDER BY rowid",
-      "SELECT * FROM points ORDER BY rowid",
-      "SELECT * FROM slots ORDER BY start_min",
-      "SELECT * FROM colleges",
-    ].map((q) => all(db, q)),
-  );
+  const [workloads, menu, vendors, buildings, points, slots, colleges] =
+    await Promise.all([
+      loadAllWorkloads(db, at),
+      ...[
+        "SELECT m.*,v.name vendor,v.location,v.route FROM menu m JOIN vendors v ON m.vendor_id=v.id WHERE m.archived=0 ORDER BY m.rowid",
+        "SELECT * FROM vendors ORDER BY rowid",
+        "SELECT * FROM buildings ORDER BY rowid",
+        "SELECT * FROM points ORDER BY rowid",
+        "SELECT * FROM slots ORDER BY start_min",
+        "SELECT * FROM colleges",
+      ].map((q) => all(db, q)),
+    ]);
   const { serviceDate, minute, nextEligibleSlot, allClosed } =
     resolveOrderSchedule({ slots, at });
   const activeBreak =

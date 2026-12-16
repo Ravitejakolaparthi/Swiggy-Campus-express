@@ -1451,33 +1451,44 @@ export function Orders() {
                   <Clock3 size={14} />{" "}
                   {o.status === 0
                     ? "Sent to kitchen · Est. prep ~" +
-                      Math.max(...o.lines.map((l: Data) => l.prep || 10)) +
+                      (o.lines?.length
+                        ? Math.max(...o.lines.map((l: Data) => l.prep || 10))
+                        : 10) +
                       " min"
                     : o.status === 1
                       ? "Kitchen is preparing your order (~" +
-                        Math.max(...o.lines.map((l: Data) => l.prep || 10)) +
+                        (o.lines?.length
+                          ? Math.max(...o.lines.map((l: Data) => l.prep || 10))
+                          : 10) +
                         " min)"
                       : "Packed & ready for delivery pickup"}
                 </small>
               )}
-              {o.live_location && o.status >= 3 && o.status < 7 && (
-                <div className="notice">
-                  <MapPin size={16} />
-                  <span>
-                    Live delivery GPS: {o.live_location.lat.toFixed(4)},{" "}
-                    {o.live_location.lng.toFixed(4)} ·{" "}
-                    <a
-                      href={`https://www.google.com/maps?q=${o.live_location.lat},${o.live_location.lng}`}
-                      target="_blank"
-                      rel="noreferrer"
-                    >
-                      Open in Google Maps
-                    </a>
-                  </span>
-                </div>
-              )}
+              {o.live_location &&
+                (o.live_location.status === "live" ||
+                  o.live_location.status === "stale") &&
+                Number.isFinite(Number(o.live_location.lat)) &&
+                Number.isFinite(Number(o.live_location.lng)) &&
+                o.status >= 3 &&
+                o.status < 7 && (
+                  <div className="notice">
+                    <MapPin size={16} />
+                    <span>
+                      Live delivery GPS: {Number(o.live_location.lat).toFixed(4)},{" "}
+                      {Number(o.live_location.lng).toFixed(4)} ·{" "}
+                      <a
+                        href={`https://www.google.com/maps?q=${Number(o.live_location.lat)},${Number(o.live_location.lng)}`}
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        Open in Google Maps
+                      </a>
+                    </span>
+                  </div>
+                )}
               <div className="tracking">
                 {(() => {
+                  const evs: Data[] = Array.isArray(o.events) ? o.events : [];
                   const allPacketsPacked =
                     o.packets?.length > 0 &&
                     o.packets.every((pk: Data) => Boolean(pk.packed_at));
@@ -1489,12 +1500,12 @@ export function Orders() {
                     {
                       label: "Order confirmed",
                       done: o.status >= 0,
-                      at: o.events.find((e: Data) => e.status === 0)?.at,
+                      at: evs.find((e: Data) => e.status === 0)?.at,
                     },
                     {
                       label: "Preparing",
                       done: o.status >= 1,
-                      at: o.events.find((e: Data) => e.status === 1)?.at,
+                      at: evs.find((e: Data) => e.status === 1)?.at,
                     },
                     {
                       label: "Packed",
@@ -1502,37 +1513,37 @@ export function Orders() {
                       at:
                         o.packets?.find((pk: Data) => pk.packed_at)
                           ?.packed_at ||
-                        o.events.find((e: Data) => e.status === 2)?.at,
+                        evs.find((e: Data) => e.status === 2)?.at,
                     },
                     {
                       label: "Ready for delivery pickup",
                       done: o.status >= 2,
-                      at: o.events.find((e: Data) => e.status === 2)?.at,
+                      at: evs.find((e: Data) => e.status === 2)?.at,
                     },
                     {
                       label: "Picked up by delivery partner",
                       done: o.status >= 3,
-                      at: o.events.find((e: Data) => e.status === 3)?.at,
+                      at: evs.find((e: Data) => e.status === 3)?.at,
                     },
                     {
                       label: "On the way",
                       done: o.status >= 4,
-                      at: o.events.find((e: Data) => e.status === 4)?.at,
+                      at: evs.find((e: Data) => e.status === 4)?.at,
                     },
                     {
                       label: "Arrived at collection point",
                       done: o.status >= 5,
-                      at: o.events.find((e: Data) => e.status === 5)?.at,
+                      at: evs.find((e: Data) => e.status === 5)?.at,
                     },
                     {
                       label: "Ready for student collection",
                       done: o.status >= 6,
-                      at: o.events.find((e: Data) => e.status === 6)?.at,
+                      at: evs.find((e: Data) => e.status === 6)?.at,
                     },
                     {
                       label: "Collected by student",
                       done: o.status >= 7,
-                      at: o.events.find((e: Data) => e.status === 7)?.at,
+                      at: evs.find((e: Data) => e.status === 7)?.at,
                     },
                   ];
                   return milestones.map((m) => (
