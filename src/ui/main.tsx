@@ -82,7 +82,7 @@ function App() {
   function navigate(next: string) {
     location.hash = next;
     P(next);
-    window.scrollTo({ top: 0, behavior: "instant" });
+    if (window.scrollY > 24) window.scrollTo({ top: 0, behavior: "smooth" });
   }
   function login(role = "student") {
     D(role);
@@ -502,7 +502,7 @@ function App() {
             </>
           )
         ) : (
-          <div className="page" key={page}>
+          <>
             {failure && (
               <p className="error">
                 Updates interrupted. Reconnecting to the campus service…
@@ -543,6 +543,7 @@ function App() {
                 )}
               </div>
             )}
+            <div className="page" key={page}>
             {page === "home" && (
               <>
                 {user?.role === "student" ? <Profile /> : <Hero />}
@@ -585,7 +586,8 @@ function App() {
                 {page === "admin" && <Admin />}
               </>
             )}
-          </div>
+            </div>
+          </>
         )}
       </main>
       <Footer />
