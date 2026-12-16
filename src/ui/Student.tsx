@@ -749,42 +749,56 @@ export function Checkout({ close }: { close: () => void }) {
             </label>
           </div>
           {!c.editing && (
-            <div className="chips" role="radiogroup" aria-label="Order mode">
-              <button
-                type="button"
-                className={"chip" + (orderMode === "preorder" ? " on" : "")}
-                onClick={() => OM("preorder")}
+            <div className="checkout-group">
+              <span className="checkout-label">Order timing</span>
+              <div
+                className="chips segmented"
+                role="radiogroup"
+                aria-label="Order mode"
               >
-                Preorder for lunch slot
-              </button>
-              <button
-                type="button"
-                className={"chip" + (orderMode === "now" ? " on" : "")}
-                onClick={() => {
-                  OM("now");
-                  if (c.catalog.activeBreak) S(c.catalog.activeBreak.id);
-                }}
-              >
-                Order Now (during lunch break)
-              </button>
+                <button
+                  type="button"
+                  className={"chip" + (orderMode === "preorder" ? " on" : "")}
+                  onClick={() => OM("preorder")}
+                >
+                  Preorder for lunch slot
+                </button>
+                <button
+                  type="button"
+                  className={"chip" + (orderMode === "now" ? " on" : "")}
+                  onClick={() => {
+                    OM("now");
+                    if (c.catalog.activeBreak) S(c.catalog.activeBreak.id);
+                  }}
+                >
+                  Order Now (lunch break)
+                </button>
+              </div>
             </div>
           )}
           {orderMode === "now" && (
-            <div className="chips" role="radiogroup" aria-label="Pickup mode">
-              <button
-                type="button"
-                className={"chip" + (pickupMode === "delivery" ? " on" : "")}
-                onClick={() => PKM("delivery")}
+            <div className="checkout-group">
+              <span className="checkout-label">Collection method</span>
+              <div
+                className="chips segmented"
+                role="radiogroup"
+                aria-label="Pickup mode"
               >
-                Deliver to building
-              </button>
-              <button
-                type="button"
-                className={"chip" + (pickupMode === "direct" ? " on" : "")}
-                onClick={() => PKM("direct")}
-              >
-                Direct canteen pickup
-              </button>
+                <button
+                  type="button"
+                  className={"chip" + (pickupMode === "delivery" ? " on" : "")}
+                  onClick={() => PKM("delivery")}
+                >
+                  Deliver to building
+                </button>
+                <button
+                  type="button"
+                  className={"chip" + (pickupMode === "direct" ? " on" : "")}
+                  onClick={() => PKM("direct")}
+                >
+                  Direct canteen pickup
+                </button>
+              </div>
             </div>
           )}
           {orderMode === "now" && orderNowInfo ? (
@@ -874,10 +888,10 @@ export function Checkout({ close }: { close: () => void }) {
               placeholder="e.g. Pack the chutney separately"
             />
           </label>
-          <label>
-            Payment method
+          <div className="checkout-group">
+            <span className="checkout-label">Payment method</span>
             <div
-              className="chips"
+              className="chips segmented"
               role="radiogroup"
               aria-label="Payment method"
             >
@@ -896,7 +910,7 @@ export function Checkout({ close }: { close: () => void }) {
                 Online Payment (UPI / Card)
               </button>
             </div>
-          </label>
+          </div>
           <div className="totals">
             <span>
               Campus collection fee<b>₹0</b>
