@@ -19,8 +19,8 @@ import {
   Flame,
 } from "lucide-react";
 import { useCampus } from "./context";
-import { MealCard, Empty, Modal, niceDate, formatTime } from "./common";
-import { mealCategories, type Data } from "../shared";
+import { MealCard, Empty, Modal, niceDate, formatTime, formatCampusTime } from "./common";
+import { filterCatalogMenu, rupees, type Data } from "../shared";
 import { api } from "./api";
 export function Benefits() {
   return (
@@ -100,10 +100,14 @@ export function Hero() {
 }
 export function Menu({ all = false }: { all?: boolean }) {
   const c = useCampus();
-  const [filter, setFilter] = useState("All meals"),
+  const [category, setCategory] = useState("All meals"),
+    [diet, setDiet] = useState<"all" | "veg" | "nonveg">("all"),
+    [budgetOnly, setBudgetOnly] = useState(false),
     [search, setSearch] = useState(""),
     [vendor, setVendor] = useState(all ? c.kitchen : ""),
     [price, setPrice] = useState(""),
+    [maxPrep, setMaxPrep] = useState(""),
+    [slotFilter, setSlotFilter] = useState(""),
     [sort, setSort] = useState("popular"),
     [available, setAvailable] = useState(true),
     [filters, setFilters] = useState(false),
@@ -115,6 +119,15 @@ export function Menu({ all = false }: { all?: boolean }) {
   const activeVendor = all
     ? c.catalog.vendors.find((v: Data) => v.id === vendor)
     : null;
+  const vendorMenu = vendor
+    ? c.catalog.menu.filter((m: Data) => m.vendor_id === vendor)
+    : c.catalog.menu;
+  const availableCategories = [
+    ...new Set<string>(vendorMenu.map((m: Data) => m.category)),
+  ];
+  const availableCount = vendorMenu.filter(
+    (m: Data) => m.stock > 0 && m.enabled && !m.paused,
+  ).length;
   const budgetPhrase = search.match(
     /\b(under|below|up to)\s*(?:₹|rs\.?|inr)?\s*(\d+)/i,
   );
@@ -122,30 +135,47 @@ export function Menu({ all = false }: { all?: boolean }) {
     .replace(budgetPhrase?.[0] || "", "")
     .trim()
     .toLowerCase();
-  let matches = c.catalog.menu.filter(
-    (m: Data) =>
-      (m.name + " " + m.vendor).toLowerCase().includes(query) &&
-      (!budgetPhrase ||
-        (budgetPhrase[1].toLowerCase() === "up to"
-          ? m.price <= +budgetPhrase[2]
-          : m.price < +budgetPhrase[2])) &&
-      (!vendor || m.vendor_id === vendor) &&
-      (!price || m.price <= +price) &&
-      (!available || (m.stock > 0 && m.enabled)) &&
-      (filter === "All meals" ||
-        filter === m.category ||
-        (filter === "Vegetarian" && m.veg) ||
-        (filter === "Non-Vegetarian" && !m.veg) ||
-        (filter === "Budget Meals" && m.price <= 80)),
-  );
-  if (sort === "asc") matches.sort((a: Data, b: Data) => a.price - b.price);
-  if (sort === "desc") matches.sort((a: Data, b: Data) => b.price - a.price);
+  let matches = filterCatalogMenu(c.catalog.menu, {
+    query,
+    diet,
+    category,
+    budgetOnly,
+    maxPrice: price
+      ? Number(price)
+      : budgetPhrase
+        ? budgetPhrase[1].toLowerCase() === "up to"
+          ? Number(budgetPhrase[2])
+          : Number(budgetPhrase[2]) - 1
+        : null,
+    vendor,
+    maxPrep: maxPrep ? Number(maxPrep) : null,
+    availableOnly: available,
+    slotId: slotFilter,
+  });
+  if (sort === "asc") matches = [...matches].sort((a: Data, b: Data) => a.price - b.price);
+  if (sort === "desc") matches = [...matches].sort((a: Data, b: Data) => b.price - a.price);
+  function clearAllFilters() {
+    setCategory("All meals");
+    setDiet("all");
+    setBudgetOnly(false);
+    setSearch("");
+    setVendor(all ? c.kitchen : "");
+    setPrice("");
+    setMaxPrep("");
+    setSlotFilter("");
+    setSort("popular");
+    setAvailable(true);
+  }
   const filtered = !!(
     search ||
     vendor ||
     price ||
+    maxPrep ||
+    slotFilter ||
     !available ||
-    filter !== "All meals" ||
+    diet !== "all" ||
+    budgetOnly ||
+    category !== "All meals" ||
     sort !== "popular"
   );
   return (
@@ -164,10 +194,10 @@ export function Menu({ all = false }: { all?: boolean }) {
           </h2>
           <p>
             {activeVendor
-              ? `${activeVendor.location} · ${activeVendor.kind}`
+              ? `${activeVendor.location} · ${activeVendor.kind} · ${availableCount} available`
               : all
-                ? "Find a meal that fits your budget and lunch break."
-                : "Discover the most-loved meals from kitchens around campus."}
+                ? `Find a meal that fits your budget and lunch break (${availableCount} available).`
+                : `Discover the most-loved meals from kitchens around campus (${availableCount} available).`}
           </p>
         </div>
         {all && activeVendor && (
@@ -206,43 +236,60 @@ export function Menu({ all = false }: { all?: boolean }) {
       )}
       <div className="filter-bar">
         <div className="chips">
-          {(all
-            ? ["All meals", ...mealCategories]
-            : [
-                "All meals",
-                "Vegetarian",
-                "Non-Vegetarian",
-                "Budget Meals",
-                "Snacks",
-                "Beverages",
-              ]
-          ).map((f) => (
+          <button
+            className={"chip " + (diet === "veg" ? "on" : "")}
+            onClick={() => setDiet(diet === "veg" ? "all" : "veg")}
+          >
+            <Leaf size={14} /> Vegetarian
+          </button>
+          <button
+            className={"chip " + (diet === "nonveg" ? "on" : "")}
+            onClick={() => setDiet(diet === "nonveg" ? "all" : "nonveg")}
+          >
+            Non-Vegetarian
+          </button>
+          <button
+            className={"chip " + (budgetOnly ? "on" : "")}
+            onClick={() => setBudgetOnly(!budgetOnly)}
+          >
+            Budget Meals (≤₹80)
+          </button>
+          {["All meals", ...availableCategories].map((f) => (
             <button
-              className={"chip " + (f === filter ? "on" : "")}
-              onClick={() => setFilter(f)}
+              className={"chip " + (f === category ? "on" : "")}
+              onClick={() => setCategory(f)}
               key={f}
             >
-              {f === "All meals" ? (
-                <UtensilsCrossed size={14} />
-              ) : f === "Vegetarian" ? (
-                <Leaf size={14} />
-              ) : null}
+              {f === "All meals" && <UtensilsCrossed size={14} />}
               {f}
             </button>
           ))}
         </div>
-        <button
-          className={"chip filter-button " + (filters ? "on" : "")}
-          onClick={() => setFilters(!filters)}
-        >
-          <SlidersHorizontal size={15} /> Filters
-        </button>
+        <div className="actions">
+          {filtered && (
+            <button className="text-btn" onClick={clearAllFilters}>
+              Clear all
+            </button>
+          )}
+          <button
+            className={"chip filter-button " + (filters ? "on" : "")}
+            onClick={() => setFilters(!filters)}
+          >
+            <SlidersHorizontal size={15} /> Filters
+          </button>
+        </div>
       </div>
       {filters && (
         <div className="filter-panel">
           <label>
             Canteen
-            <select value={vendor} onChange={(e) => setVendor(e.target.value)}>
+            <select
+              value={vendor}
+              onChange={(e) => {
+                setVendor(e.target.value);
+                setCategory("All meals");
+              }}
+            >
               <option value="">All kitchens</option>
               {c.catalog.vendors.map((v: Data) => (
                 <option key={v.id} value={v.id}>
@@ -259,6 +306,34 @@ export function Menu({ all = false }: { all?: boolean }) {
               value={price}
               onChange={(e) => setPrice(e.target.value)}
             />
+          </label>
+          <label>
+            Preparation time
+            <select
+              value={maxPrep}
+              onChange={(e) => setMaxPrep(e.target.value)}
+            >
+              <option value="">Any prep time</option>
+              <option value="10">Up to 10 min</option>
+              <option value="15">Up to 15 min</option>
+              <option value="20">Up to 20 min</option>
+            </select>
+          </label>
+          <label>
+            Lunch slot
+            <select
+              value={slotFilter}
+              onChange={(e) => setSlotFilter(e.target.value)}
+            >
+              <option value="">All slots</option>
+              {(c.catalog.slots || [])
+                .filter((s: Data) => !s.expired)
+                .map((s: Data) => (
+                  <option key={s.id} value={s.id}>
+                    {s.label}
+                  </option>
+                ))}
+            </select>
           </label>
           <label>
             Sort by
@@ -283,7 +358,16 @@ export function Menu({ all = false }: { all?: boolean }) {
           <MealCard key={m.id} m={m} />
         ))}
       </div>
-      {!matches.length && <Empty>No meals match these filters.</Empty>}
+      {!matches.length && (
+        <Empty>
+          No meals match these filters.{" "}
+          {filtered && (
+            <button className="text-btn" onClick={clearAllFilters}>
+              Clear all filters
+            </button>
+          )}
+        </Empty>
+      )}
       <small className="fine">
         Ratings and menu photography are illustrative demo data.
       </small>
@@ -392,32 +476,66 @@ export function How() {
 }
 export function Recommendations() {
   const c = useCampus();
+  const [section, setSection] = useState<
+    "available" | "pass" | "quick" | "budget" | "previous"
+  >("available");
   const use: Record<string, number> = {};
   for (const order of c.overview.orders || []) {
     if (order.status < 0) continue;
     for (const line of order.lines)
       use[line.menu_id] = (use[line.menu_id] || 0) + line.qty;
   }
-  const items = c.catalog.menu
-    .filter(
-      (dish: Data) =>
-        dish.stock > 0 &&
-        dish.enabled &&
-        dish.price <= c.overview.pass.balance &&
-        dish.slots.split(",").includes(c.user?.slot_id),
-    )
+  const passBalance = Number(c.overview.pass?.balance || 0);
+  const availableNow = c.catalog.menu.filter(
+    (dish: Data) =>
+      dish.stock > 0 &&
+      dish.enabled &&
+      !dish.paused &&
+      dish.workloadStatus !== "OVERLOADED",
+  );
+  const items = (
+    section === "available"
+      ? availableNow
+      : section === "pass"
+        ? availableNow.filter((d: Data) => d.price <= passBalance)
+        : section === "quick"
+          ? availableNow.filter((d: Data) => Number(d.prep) <= 10)
+          : section === "budget"
+            ? availableNow.filter((d: Data) => Number(d.price) <= 80)
+            : availableNow.filter((d: Data) => (use[d.id] || 0) > 0)
+  )
     .sort(
       (a: Data, b: Data) =>
-        (use[b.id] || 0) - (use[a.id] || 0) || b.rating.localeCompare(a.rating),
+        (use[b.id] || 0) - (use[a.id] || 0) || Number(a.prep) - Number(b.prep),
     )
     .slice(0, 4);
+  const tabs: [typeof section, string][] = [
+    ["available", "Available now"],
+    ["pass", `Within Pass (${rupees(passBalance)})`],
+    ["quick", "Quick prep (≤10m)"],
+    ["budget", "Budget (≤₹80)"],
+    ...(Object.keys(use).length
+      ? ([["previous", "Previously ordered"]] as [typeof section, string][])
+      : []),
+  ];
   return (
     <section className="kitchen-list">
       <div className="section-head">
         <div>
-          <h2>Recommended for your break</h2>
-          <p>Available for your lunch slot and within your pass balance.</p>
+          <h2>Discover for your break</h2>
+          <p>Live availability from open campus kitchens.</p>
         </div>
+      </div>
+      <div className="chips">
+        {tabs.map(([id, label]) => (
+          <button
+            key={id}
+            className={"chip " + (section === id ? "on" : "")}
+            onClick={() => setSection(id)}
+          >
+            {label}
+          </button>
+        ))}
       </div>
       {items.length ? (
         <div className="meal-grid">
@@ -426,7 +544,11 @@ export function Recommendations() {
           ))}
         </div>
       ) : (
-        <Empty>No eligible meals for your current balance and slot.</Empty>
+        <Empty>
+          {section === "pass"
+            ? "No meals currently within your Campus Pass balance. Recharge your pass or check Budget meals."
+            : "No meals match this category right now."}
+        </Empty>
       )}
     </section>
   );
@@ -439,8 +561,10 @@ export function Kitchens() {
       <div className="four-grid">
         {c.catalog.vendors.map((v: Data) => {
           const count = c.catalog.menu.filter(
-            (m: Data) => m.vendor_id === v.id && m.stock > 0 && m.enabled,
+            (m: Data) =>
+              m.vendor_id === v.id && m.stock > 0 && m.enabled && !m.paused,
           ).length;
+          const w = v.workload;
           return (
             <button
               type="button"
@@ -448,10 +572,31 @@ export function Kitchens() {
               key={v.id}
               onClick={() => c.openKitchen(v.id)}
             >
-              <Building2 size={21} />
+              <div className="between">
+                <Building2 size={21} />
+                {w && (
+                  <span
+                    className={
+                      "pill " +
+                      (w.paused || w.status === "OVERLOADED"
+                        ? "red"
+                        : w.status === "BUSY"
+                          ? "orange"
+                          : "green")
+                    }
+                  >
+                    {w.paused ? "Paused" : w.status}
+                  </span>
+                )}
+              </div>
               <b>{v.name}</b>
               <small>
                 {v.location} · {count} {count === 1 ? "item" : "items"}
+                {w?.paused && w.pausedUntil
+                  ? ` · Reopens ${formatCampusTime(w.pausedUntil)}`
+                  : w?.queueWaitMin
+                    ? ` · ~${w.queueWaitMin}m wait`
+                    : ""}
               </small>
             </button>
           );

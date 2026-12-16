@@ -1,10 +1,23 @@
+import { serverNow } from "./db";
+
+export type LocationStatus =
+  | "live"
+  | "denied"
+  | "unavailable"
+  | "stale"
+  | "stopped";
+
 export type LiveLocation = {
   batch: string;
-  lat: number;
-  lng: number;
+  lat: number | null;
+  lng: number | null;
   accuracy?: number;
+  status: LocationStatus;
+  simulated?: boolean;
+  reason?: string;
   updatedAt: string;
   partner: string;
+  partnerId?: string;
 };
 
 export type StreamRecipient = {
@@ -46,12 +59,53 @@ function matches(recipient: StreamRecipient, scope?: EventScope) {
 }
 
 export function setLiveLocation(loc: LiveLocation, scope?: EventScope) {
-  locations.set(loc.batch, loc);
-  broadcast("location", loc, scope);
+  const prev = locations.get(loc.batch);
+  const merged: LiveLocation = {
+    ...loc,
+    lat: loc.lat ?? (loc.status === "unavailable" ? prev?.lat ?? null : null),
+    lng: loc.lng ?? (loc.status === "unavailable" ? prev?.lng ?? null : null),
+  };
+  locations.set(loc.batch, merged);
+  broadcast("location", merged, scope);
+}
+
+export function clearLiveLocation(
+  batch: string,
+  partner: string,
+  partnerId?: string,
+  scope?: EventScope,
+) {
+  const stopped: LiveLocation = {
+    batch,
+    lat: null,
+    lng: null,
+    status: "stopped",
+    updatedAt: serverNow().toISOString(),
+    partner,
+    partnerId,
+  };
+  locations.set(batch, stopped);
+  broadcast("location", stopped, scope);
+}
+
+export function stopPartnerLocations(partnerId: string, partnerName: string) {
+  for (const [batch, loc] of locations.entries()) {
+    if (loc.partnerId === partnerId && loc.status !== "stopped") {
+      clearLiveLocation(batch, partnerName, partnerId, { partnerId });
+    }
+  }
 }
 
 export function getLiveLocation(batch: string) {
-  return locations.get(batch) || null;
+  const loc = locations.get(batch);
+  if (!loc) return null;
+  if (
+    loc.status === "live" &&
+    serverNow().getTime() - new Date(loc.updatedAt).getTime() > 120_000
+  ) {
+    return { ...loc, status: "stale" as const };
+  }
+  return loc;
 }
 
 export function broadcast(

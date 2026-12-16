@@ -1,11 +1,13 @@
 import { check, one, all, clock, str, type Row, type Env } from "./db";
 import { catalog } from "./views";
+import { evaluateOrderNow, loadAllWorkloads } from "./workload";
 import { paymentStatusLabel, statusName } from "../shared";
 
 type Intent = {
   topic:
     "menu" | "orders" | "pass" | "policy" | "locations" | "clarify" | "help";
   budget: number | null;
+  perPerson: boolean;
   people: number;
   veg: "any" | "veg" | "nonveg";
   minutes: number | null;
@@ -13,11 +15,99 @@ type Intent = {
   vendor: string;
   category: string;
   building: string;
+  unsupportedLocation: string;
   slot: string;
   pass: boolean;
   before: number | null;
+  historyMode: "" | "yesterday" | "usual" | "repeat";
+  fastest: boolean;
   question?: string;
 };
+
+function formatMin(m: number): string {
+  const hr = Math.floor(m / 60) % 24;
+  const h12 = hr % 12 || 12;
+  const min = String(m % 60).padStart(2, "0");
+  return `${h12}:${min} ${hr >= 12 ? "PM" : "AM"}`;
+}
+
+function matchBuilding(t: string, buildings: Row[]): Row | undefined {
+  const direct = buildings.find((b) => t.includes(b.name.toLowerCase()));
+  if (direct) return direct;
+  const aliases: Array<[RegExp, string]> = [
+    [/\bcotton\b/, "cotton"],
+    [/\b(?:k\.?\s*l\.?\s*rao|kl\s*rao)\b/, "kl"],
+    [/\bbill\s*gates\b/, "bill"],
+    [/\bbhaskara\b/, "bhaskara"],
+    [/\bboys?\s*hostel\b/, "boys-hostel"],
+    [/\bgirls?\s*hostel\b/, "girls-hostel"],
+    [/\bdott\b/, "dott"],
+    [/\bmain\s*gate\b/, "main-gate"],
+  ];
+  for (const [re, id] of aliases) {
+    if (re.test(t)) {
+      const found = buildings.find((b) => b.id === id);
+      if (found) return found;
+    }
+  }
+  return undefined;
+}
+
+function detectUnsupportedLocation(
+  t: string,
+  buildings: Row[],
+  vendors: Row[],
+): string {
+  if (matchBuilding(t, buildings)) return "";
+  if (vendors.some((v) => t.includes(v.name.toLowerCase()))) return "";
+  const explicit = t.match(
+    /\b(?:near|at|around|outside|inside)\s+(?:the\s+)?([a-z][a-z\s]{2,24}?)(?=\s+(?:for|under|below|within|with|on|in|before|after|by|\d|₹)|$)/,
+  );
+  if (explicit) {
+    const place = explicit[1].trim();
+    const ignored = new Set([
+      "campus",
+      "aditya",
+      "aditya university",
+      "lunch",
+      "breakfast",
+      "dinner",
+      "snacks",
+      "break",
+      "lunch break",
+      "morning",
+      "afternoon",
+      "evening",
+      "today",
+      "now",
+      "all",
+      "any",
+      "my",
+      "a",
+      "the",
+      "canteen",
+      "canteens",
+      "pass",
+      "price",
+      "cost",
+      "rate",
+    ]);
+    if (
+      place &&
+      !ignored.has(place) &&
+      !buildings.some((b) => b.name.toLowerCase().includes(place)) &&
+      !vendors.some((v) => v.name.toLowerCase().includes(place))
+    ) {
+      return place.replace(/\b\w/g, (c) => c.toUpperCase());
+    }
+  }
+  const landmark = t.match(
+    /\b(library|central library|auditorium|seminar hall|sports complex|ground|stadium|canteen block)\b/,
+  );
+  return landmark
+    ? landmark[1].replace(/\b\w/g, (c) => c.toUpperCase())
+    : "";
+}
 
 // Match whole menu words, including plural requests such as "cakes and puffs".
 function wordsOf(text: string): string[] {
@@ -133,6 +223,11 @@ function interpret(
   const budget = last(
     /(?:₹|rs\.?\s*|inr\s*|(?:under|below|within|budget(?: of)?|less than|up to)\s*₹?\s*)(\d+(?:\.\d+)?)(?!\d|\s*(?:min|people|person))/g,
   );
+  const perPerson =
+    budget !== undefined &&
+    /\b(?:per\s*(?:person|head)|each)\b/.test(
+      t.slice(Math.max(0, (budget.index || 0) - 5), (budget.index || 0) + 35),
+    );
   const people = last(
     /(?:for|serves?|make it|need)\s+(one|two|three|four|five|six|\d+)/g,
   );
@@ -154,7 +249,10 @@ function interpret(
     "Beverages",
     "Fast Food",
   ];
-  const catMatch = categories.find((c) => t.includes(c.toLowerCase()));
+  let catMatch = categories.find((c) => t.includes(c.toLowerCase())) || "";
+  if (!catMatch && /\b(snack|snacks)\b/.test(t)) catMatch = "Snacks";
+  if (!catMatch && /\b(drink|drinks|beverage|beverages|tea|chai|coffee|juice)\b/.test(t))
+    catMatch = "Beverages";
   const dish = dishTerms(t, menu);
   const clockMatch = t.match(/before\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?/);
   let before = null;
@@ -174,6 +272,20 @@ function interpret(
         ? slots.find((s) => s.id === "evening")
         : slots.find((s) => s.id === u.slot_id));
 
+  const historyMode: Intent["historyMode"] = /\byesterday\b/.test(t)
+    ? "yesterday"
+    : /\b(repeat|previous|last (?:lunch|order|meal))\b/.test(t)
+      ? "repeat"
+      : /\b(usual canteen|usual|my favourite|my favorite)\b/.test(t)
+        ? "usual"
+        : "";
+  const fastest = /\b(fastest|quickest|asap|right now|immediately)\b/.test(t);
+  const askingFoodWithPass =
+    /\b(pass|wallet|balance)\b/.test(t) &&
+    /\b(what can i|buy|order|eat|get|suggest|recommend|afford|within|under|food|meal|meals|dish)\b/.test(
+      t,
+    );
+
   let topic: Intent["topic"] = "menu";
   if (
     /\b(my order|order status|where is my|track|collection code|pickup code|active order)\b/.test(
@@ -183,6 +295,7 @@ function interpret(
     topic = "orders";
   } else if (
     /\b(pass|wallet|balance|recharge|offer|bonus|cashback)\b/.test(t) &&
+    !askingFoodWithPass &&
     !/\b(suggest|menu|food|meal|eat|biryani|rice|noodles|dosa|puff|cake|under ₹)\b/.test(
       t,
     )
@@ -196,7 +309,7 @@ function interpret(
     /\b(bhavan|hostel|dott|main gate|pickup point|time slot|slots|canteens list|which canteens)\b/.test(
       t,
     ) &&
-    !/\b(which canteen has|suggest|under ₹|biryani|rice|noodles|dosa|puff|cake)\b/.test(
+    !/\b(which canteen has|suggest|under ₹|biryani|rice|noodles|dosa|puff|cake|lunch|breakfast|snacks)\b/.test(
       t,
     )
   ) {
@@ -229,28 +342,41 @@ function interpret(
     !budget &&
     !people &&
     !before &&
-    !/\b(menu|food|meals?|eat|hungry|recommend\w*|suggest\w*|cheapest|cheaper|options?|minutes?|mins?|morning|evening|more|else|another|different|breakfast|snack|drink|dessert)\b/.test(
+    !historyMode &&
+    !askingFoodWithPass &&
+    !fastest &&
+    !/\b(menu|food|meals?|eat|hungry|recommend\w*|suggest\w*|cheapest|cheaper|options?|minutes?|mins?|morning|evening|more|else|another|different|breakfast|snack|drink|dessert|alternatives?)\b/.test(
       t,
     )
   )
     topic = "clarify";
+
+  const matchedBuilding = matchBuilding(t, buildings);
+  const unsupportedLocation = detectUnsupportedLocation(t, buildings, vendors);
+  const peopleCount = people
+    ? Math.min(30, Math.max(1, words[people[1]] || +people[1]))
+    : 1;
+  const rawBudget = budget ? +budget[1] : null;
+  const totalBudget =
+    rawBudget !== null && perPerson ? rawBudget * peopleCount : rawBudget;
+
   return {
     topic,
-    budget: budget ? +budget[1] : null,
-    people: people
-      ? Math.min(30, Math.max(1, words[people[1]] || +people[1]))
-      : 1,
+    budget: totalBudget,
+    perPerson,
+    people: peopleCount,
     veg: v ? (v[0].startsWith("non") ? "nonveg" : "veg") : "any",
     minutes: Number(last(/(\d+)\s*min(?:ute)?s?/g)?.[1]) || null,
     dish,
     vendor: vendorMatch?.id || "",
     category: vendorMatch?.name === catMatch ? "" : catMatch || "",
-    building:
-      buildings.find((b) => t.includes(b.name.toLowerCase()))?.id ||
-      u.building_id,
+    building: matchedBuilding?.id || u.building_id,
+    unsupportedLocation,
     slot: selectedSlot?.id || "lunch",
     pass: /pass|balance|wallet/.test(t),
     before,
+    historyMode,
+    fastest,
   };
 }
 
@@ -608,7 +734,7 @@ export async function recommend(env: Env, u: Row, p: Row) {
         parsed.dish ||
         parsed.vendor ||
         parsed.category ||
-        !/(?:^under|^for|^make|^veg|^non|more|else|cheaper|instead|people|^near|^at|^within|^₹)/i.test(
+        !/(?:^only\b|^under|^for|^make|^veg|^non|vegetarian|more|else|cheaper|instead|people|^near|^at|^within|^₹)/i.test(
           old,
         )
       )
@@ -723,6 +849,12 @@ export async function recommend(env: Env, u: Row, p: Row) {
   if (initial.category || initial.vendor) intent.category = initial.category;
   if (initial.minutes !== null) intent.minutes = initial.minutes;
   if (initial.before !== null) intent.before = initial.before;
+  if (initial.unsupportedLocation)
+    intent.unsupportedLocation = initial.unsupportedLocation;
+  if (initial.historyMode) intent.historyMode = initial.historyMode;
+  if (initial.fastest) intent.fastest = initial.fastest;
+  if (initial.perPerson) intent.perPerson = initial.perPerson;
+  if (initial.pass) intent.pass = true;
   if (initial.topic === "locations" && /\b(canteens|vendors)\b/.test(t))
     return simple(
       "Campus kitchens include " +
@@ -739,6 +871,10 @@ export async function recommend(env: Env, u: Row, p: Row) {
       initial.budget !== null ||
       initial.category ||
       initial.vendor ||
+      initial.historyMode ||
+      initial.pass ||
+      initial.minutes !== null ||
+      initial.fastest ||
       follow)
   )
     intent.topic = "menu";
@@ -761,6 +897,25 @@ export async function recommend(env: Env, u: Row, p: Row) {
     )
       return simple(llm.question, mode);
     return { ...clarify(), mode };
+  }
+  if (intent.unsupportedLocation) {
+    return {
+      mode,
+      message: `${intent.unsupportedLocation} is not a configured campus delivery location. Please select one of the supported collection points: ${c.buildings.map((b) => b.name).join(", ")}.`,
+      unsupportedLocation: intent.unsupportedLocation,
+      buildingChoices: c.buildings.map((b) => ({ id: b.id, name: b.name })),
+      items: [],
+      quantity: intent.people,
+      appliedPreferences: {
+        budget: intent.budget,
+        people: intent.people,
+        veg: intent.veg,
+        category: intent.category,
+        vendor: intent.vendor,
+        minutes: intent.minutes,
+        pass: intent.pass,
+      },
+    };
   }
   const [wallet, firstClaim] =
     intent.topic === "pass" || intent.pass
@@ -857,7 +1012,9 @@ export async function recommend(env: Env, u: Row, p: Row) {
   }
 
   const budget = intent.pass
-    ? Math.min(intent.budget ?? balance, balance)
+    ? intent.budget !== null
+      ? Math.min(intent.budget, balance)
+      : balance
     : intent.budget;
   let chosenSlot = slot;
   if (intent.before && chosenSlot.start_min > intent.before) {
@@ -867,6 +1024,51 @@ export async function recommend(env: Env, u: Row, p: Row) {
     if (earlier) chosenSlot = earlier;
   }
   const chosenPoint = point;
+
+  // Personalised order history (excluding cancelled/rejected orders status < 0)
+  let historyVendorId = "";
+  let historyMenuIds: string[] = [];
+  let historyCategories: string[] = [];
+  if (intent.historyMode) {
+    const pastRows = await all(
+      env.DB,
+      "SELECT o.id, o.vendor_id, b.service_date, l.menu_id, m.category FROM orders o JOIN batches b ON b.id=o.batch_id JOIN lines l ON l.order_id=o.id JOIN menu m ON m.id=l.menu_id WHERE o.student_id=? AND o.status >= 0 ORDER BY o.created_at DESC LIMIT 20",
+      u.id,
+    );
+    const currentDay = clock().day;
+    const filtered =
+      intent.historyMode === "yesterday"
+        ? pastRows.filter((r) => r.service_date < currentDay)
+        : pastRows;
+    const targetRows = filtered.length ? filtered : pastRows;
+    if (!targetRows.length) {
+      return {
+        mode,
+        message:
+          "You don’t have any non-cancelled past orders yet. Tell me a budget or dish and I can suggest available meals.",
+        building: building.id,
+        point: chosenPoint.id,
+        slot: chosenSlot.id,
+        quantity: intent.people,
+        items: [],
+      };
+    }
+    if (intent.historyMode === "usual") {
+      const counts = new Map<string, number>();
+      for (const r of targetRows) {
+        counts.set(r.vendor_id, (counts.get(r.vendor_id) || 0) + 1);
+      }
+      historyVendorId =
+        [...counts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || "";
+    } else {
+      const latestOrderId = targetRows[0].id;
+      const latestRows = targetRows.filter((r) => r.id === latestOrderId);
+      historyMenuIds = latestRows.map((r) => String(r.menu_id));
+      historyCategories = [...new Set(latestRows.map((r) => String(r.category)))];
+      historyVendorId = String(latestRows[0].vendor_id || "");
+    }
+  }
+
   const assigned = await one(
     env.DB,
     "SELECT coalesce(sum(l.qty),0) n,coalesce(max(b.departed),0) departed FROM batches b LEFT JOIN orders o ON o.batch_id=b.id AND o.status BETWEEN 0 AND 6 LEFT JOIN lines l ON l.order_id=o.id WHERE b.point_id=? AND b.slot_id=? AND b.service_date=?",
@@ -875,24 +1077,88 @@ export async function recommend(env: Env, u: Row, p: Row) {
     chosenSlot.date,
   );
   const current = clock();
-  const quickCollection =
-    /collect|pick[ -]?up/i.test(message) && !!intent.minutes;
-  const timeFits =
-    !quickCollection ||
-    (chosenSlot.date === current.day &&
-      chosenSlot.start_min >= current.minute &&
-      chosenSlot.start_min - current.minute <= intent.minutes!);
   const loads = await all(
     env.DB,
     "SELECT o.vendor_id,sum(l.qty) n FROM orders o JOIN batches b ON o.batch_id=b.id JOIN lines l ON l.order_id=o.id WHERE o.status BETWEEN 0 AND 6 AND b.service_date=? AND b.slot_id=? GROUP BY o.vendor_id",
     chosenSlot.date,
     chosenSlot.id,
   );
+  const workloads = await loadAllWorkloads(env.DB);
   const allowed =
-    timeFits &&
     (!intent.before || chosenSlot.start_min <= intent.before) &&
     Number(assigned?.n || 0) + intent.people <= chosenPoint.capacity;
-  const candidates = c.menu
+
+  const isTimeConstrained = intent.minutes !== null || intent.fastest;
+  const evalCache = new Map<string, Awaited<ReturnType<typeof evaluateOrderNow>>>();
+  async function getTiming(m: Row) {
+    const wl = workloads[m.vendor_id];
+    const vendor = c.vendors.find((v) => v.id === m.vendor_id);
+    const waitMin = Number(wl?.queueWaitMin || 0);
+    const packMin = Number(wl?.packingMin || 4);
+    const travelMin = vendor?.route === "gate" ? 8 : 5;
+    const totalLeadMin = waitMin + Number(m.prep || 10) + packMin + travelMin;
+    if (!isTimeConstrained) {
+      return {
+        totalLeadMin,
+        feasible: true,
+        pickupMode: "delivery" as const,
+        expectedCollectionMin: chosenSlot.start_min,
+      };
+    }
+    const cacheKey = `${m.id}:${intent.people}:${building.id}:${chosenSlot.id}`;
+    let ev = evalCache.get(cacheKey);
+    if (!ev) {
+      ev = await evaluateOrderNow(env.DB, {
+        items: [{ id: m.id, qty: intent.people }],
+        buildingId: building.id,
+        pointId: chosenPoint.id,
+        slotId: chosenSlot.id,
+        pickupMode: "delivery",
+        minEatingMin: 0,
+      });
+      evalCache.set(cacheKey, ev);
+    }
+    const lead = Number(ev.totalLeadMin || totalLeadMin);
+    if (intent.minutes !== null && lead > intent.minutes && vendor?.direct_pickup) {
+      const directEv = await evaluateOrderNow(env.DB, {
+        items: [{ id: m.id, qty: intent.people }],
+        buildingId: building.id,
+        pointId: chosenPoint.id,
+        slotId: chosenSlot.id,
+        pickupMode: "direct",
+        minEatingMin: 0,
+      });
+      const directLead = Number(directEv.totalLeadMin || lead - travelMin);
+      if (directLead <= intent.minutes) {
+        return {
+          totalLeadMin: directLead,
+          feasible: true,
+          pickupMode: "direct" as const,
+          expectedCollectionMin:
+            directEv.expectedCollectionMin || current.minute + directLead,
+        };
+      }
+    }
+    return {
+      totalLeadMin: lead,
+      feasible: intent.minutes === null ? true : lead <= intent.minutes,
+      pickupMode: "delivery" as const,
+      expectedCollectionMin:
+        ev.expectedCollectionMin ||
+        (chosenSlot.date === current.day && chosenSlot.start_min > current.minute
+          ? chosenSlot.start_min
+          : current.minute + lead),
+    };
+  }
+
+  const vegMatches = (m: Row) =>
+    intent.veg === "any"
+      ? true
+      : intent.veg === "veg"
+        ? m.veg === 1 || m.veg === true
+        : m.veg === 0 || m.veg === false;
+
+  const baseCandidates = c.menu
     .filter(
       (m) =>
         allowed &&
@@ -900,17 +1166,48 @@ export async function recommend(env: Env, u: Row, p: Row) {
           intent.people <=
           c.vendors.find((v) => v.id === m.vendor_id)!.capacity &&
         m.enabled &&
+        !m.paused &&
+        m.workloadStatus !== "OVERLOADED" &&
         m.stock >= intent.people &&
         m.slots.split(",").includes(chosenSlot.id) &&
         (!intent.vendor || m.vendor_id === intent.vendor) &&
         (!intent.category ||
           m.category.toLowerCase() === intent.category.toLowerCase()) &&
-        (intent.veg === "any" || Boolean(m.veg) === (intent.veg === "veg")) &&
+        vegMatches(m) &&
         (budget === null || m.price * intent.people <= budget) &&
-        (!intent.minutes || m.prep <= intent.minutes),
+        (!intent.historyMode ||
+          intent.historyMode === "usual"
+            ? !historyVendorId || m.vendor_id === historyVendorId
+            : historyMenuIds.includes(m.id) ||
+              historyCategories.includes(m.category)),
     )
     .sort((a, b) => a.price - b.price);
-  if (
+
+  const enriched: Row[] = [];
+  for (const m of baseCandidates) {
+    const timing = await getTiming(m);
+    if (intent.minutes !== null && !timing.feasible) continue;
+    enriched.push({
+      ...m,
+      pricePerPerson: m.price,
+      totalCost: m.price * intent.people,
+      totalLeadMin: timing.totalLeadMin,
+      pickupMode: timing.pickupMode,
+      expectedCollectionTime: formatMin(timing.expectedCollectionMin),
+      remainingPassAfter: intent.pass
+        ? balance - m.price * intent.people
+        : undefined,
+    });
+  }
+
+  const candidates = enriched;
+  if (intent.fastest || intent.minutes !== null) {
+    candidates.sort(
+      (a, b) =>
+        (a.totalLeadMin ?? a.prep) - (b.totalLeadMin ?? b.prep) ||
+        a.price - b.price,
+    );
+  } else if (
     !intent.dish &&
     !intent.category &&
     !intent.vendor &&
@@ -919,7 +1216,7 @@ export async function recommend(env: Env, u: Row, p: Row) {
   ) {
     const rank = (m: Row) =>
       m.category === "Lunch" ? 0 : m.category === "Beverages" ? 2 : 1;
-    candidates.sort((a, b) => rank(a) - rank(b));
+    candidates.sort((a, b) => rank(a) - rank(b) || a.price - b.price);
   }
   const pool = candidates.filter(
     (m) =>
@@ -968,25 +1265,36 @@ export async function recommend(env: Env, u: Row, p: Row) {
     seen.add(item.name);
   }
   const chosen = [...unique, ...rest].slice(0, 4);
+
+  const timeRejectedMsg =
+    intent.minutes !== null && !chosen.length
+      ? `No available meal can be prepared and delivered within ${intent.minutes} minutes right now (including kitchen queue, prep, packing, and travel). Try direct canteen pickup or a slightly longer window.`
+      : "";
+
   const intro = chosen.length
     ? (intent.dish && !matches.length && !(more || cheaper)
         ? "That dish is unavailable for these settings. These alternatives fit"
-        : "These available options fit") +
+        : intent.historyMode
+          ? "Based on your non-cancelled order history, these available options fit"
+          : "These available options fit") +
       " your request for " +
       intent.people +
       " " +
       (intent.people === 1 ? "person" : "people") +
-      (budget !== null ? " within ₹" + budget : "") +
+      (budget !== null
+        ? intent.pass
+          ? ` within your ₹${budget} Campus Pass balance`
+          : ` within ₹${budget}`
+        : "") +
       "."
-    : !timeFits
-      ? "No scheduled building collection is available within " +
-        intent.minutes +
-        " minutes. The next collection for this slot is " +
-        chosenSlot.date +
-        " at " +
-        chosenSlot.label +
-        "."
-      : "No available meals match these settings. Try a different budget, preparation time or lunch slot.";
+    : timeRejectedMsg ||
+      (intent.pass
+        ? `Your Campus Pass balance is ₹${balance}. No available meals fit within ₹${balance} right now—recharge your Campus Pass to unlock more meals.`
+        : intent.category === "Lunch"
+          ? `No available Lunch meals match your filters${budget !== null ? ` within ₹${budget}` : ""}. Try increasing your budget or checking another slot.`
+          : "No available meals match these settings. Try a different budget, preparation time or lunch slot.");
+
+  const topLead = chosen[0]?.totalLeadMin ?? chosen[0]?.prep ?? 0;
   return {
     mode,
     message:
@@ -999,11 +1307,15 @@ export async function recommend(env: Env, u: Row, p: Row) {
             chosen[0].vendor +
             " is ₹" +
             chosen[0].price * intent.people +
-            (intent.people > 1 ? " total for " + intent.people : "") +
-            " with " +
-            chosen[0].prep +
-            " minutes of prep." +
-            (budget !== null ? " Your limit is ₹" + budget + "." : "")
+            (intent.people > 1
+              ? ` total for ${intent.people} (₹${chosen[0].price}/person)`
+              : "") +
+            ` (${chosen[0].prep}m prep, ~${topLead}m total, collect ~${chosen[0].expectedCollectionTime}).` +
+            (intent.pass
+              ? ` Your Campus Pass balance is ₹${balance}; ₹${balance - chosen[0].price * intent.people} left after this order.`
+              : budget !== null
+                ? " Your limit is ₹" + budget + "."
+                : "")
           : !chosen.length && cheaper
             ? "I couldn't find a cheaper option with these filters. Would you like to change the dish or canteen?"
             : intro,
@@ -1014,5 +1326,18 @@ export async function recommend(env: Env, u: Row, p: Row) {
       building.name + " · " + chosenPoint.name + " · " + chosenSlot.label,
     quantity: intent.people,
     items: chosen,
+    appliedPreferences: {
+      budget: intent.budget,
+      people: intent.people,
+      veg: intent.veg,
+      category: intent.category,
+      vendor: intent.vendor,
+      building: building.id,
+      buildingName: building.name,
+      slot: chosenSlot.id,
+      slotLabel: chosenSlot.label,
+      minutes: intent.minutes,
+      pass: intent.pass,
+    },
   };
 }

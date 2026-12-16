@@ -36,11 +36,26 @@ import {
   packPacket,
   refundStep,
   adminCancel,
+  manageKitchenConfig,
+  reportDelay,
+  resolveDelay,
+  handleUnavailableStudent,
+  resolveUncollectedOrder,
+  adminUpdateTicket,
+  COMPLAINT_CATEGORIES,
 } from "./orders";
+import { evaluateOrderNow } from "./workload";
 import { manageMenu } from "./menu";
 import { recommend } from "./assistant";
 import { discoverSwiggy } from "../integrations/swiggy";
-import { broadcast, setLiveLocation, subscribe } from "./realtime";
+import {
+  broadcast,
+  clearLiveLocation,
+  setLiveLocation,
+  stopPartnerLocations,
+  subscribe,
+  type LocationStatus,
+} from "./realtime";
 export async function api(req: Request, env: Env) {
   const url = new URL(req.url),
     path = url.pathname.slice(5),
@@ -73,7 +88,11 @@ export async function api(req: Request, env: Env) {
     check(p && typeof p === "object" && !Array.isArray(p), "Invalid request.");
   }
   if (path === "login" && post) return await login(db, req, p);
-  if (path === "logout" && post) return await logout(db, req);
+  if (path === "logout" && post) {
+    const u = await identity(db, req);
+    if (u?.role === "delivery") stopPartnerLocations(u.id, u.name);
+    return await logout(db, req);
+  }
   const u = await identity(db, req);
   if (path === "session" && !post) return { user: u };
   if (path === "catalog" && !post) return catalog(db);
@@ -99,6 +118,20 @@ export async function api(req: Request, env: Env) {
   };
   if (role === "student") {
     if (action === "checkout") return await checkout(db, u, p);
+    if (action === "order-now-check")
+      return await evaluateOrderNow(db, {
+        items: Array.isArray(p.items) ? p.items : [],
+        buildingId: str(p.building || u.building_id || "cotton"),
+        pointId: str(p.point),
+        slotId: str(p.slot),
+        pickupMode: p.pickupMode === "direct" ? "direct" : "delivery",
+        minEatingMin:
+          p.minEatingMin !== undefined ? Number(p.minEatingMin) : 10,
+        partnerAvailable:
+          p.partnerAvailable !== undefined
+            ? Boolean(p.partnerAvailable)
+            : undefined,
+      });
     if (action === "cancel")
       return await cancel(db, u, str(p.order), str(p.reason, 200));
     else if (action === "pass") return notify(await rechargePass(db, u, p));
@@ -133,26 +166,39 @@ export async function api(req: Request, env: Env) {
       ).run();
     } else if (action === "support") {
       check(str(p.message, 500).length >= 4, "Describe the issue.");
+      const cat = str(p.category, 40) || "Other";
       check(
-        await one(
-          db,
-          "SELECT id FROM orders WHERE id=? AND student_id=?",
-          str(p.order),
-          u.id,
-        ),
-        "Order unavailable.",
-        404,
+        (COMPLAINT_CATEGORIES as readonly string[]).includes(cat),
+        "Choose a valid complaint category.",
       );
+      const ord = await one(
+        db,
+        "SELECT id,vendor_id FROM orders WHERE id=? AND student_id=?",
+        str(p.order),
+        u.id,
+      );
+      check(ord, "Order unavailable.", 404);
+      const tid = uid("S");
+      const t = now();
       await q(
         db,
-        "INSERT INTO tickets VALUES(?,?,?,?,?)",
-        uid("S"),
-        p.order,
+        "INSERT INTO tickets(id,order_id,student_id,message,created_at,category,status,updated_at) VALUES(?,?,?,?,?,?,?,?)",
+        tid,
+        ord.id,
         u.id,
         str(p.message, 500),
-        now(),
+        t,
+        cat,
+        "Submitted",
+        t,
       ).run();
-      return notify();
+      broadcast("sync", {
+        kind: "ticket_submitted",
+        orderId: ord.id,
+        ticketId: tid,
+        eventTime: t,
+      });
+      return { id: tid, status: "Submitted", category: cat };
     } else throw new Problem(404, "Unknown student action.");
   } else if (role === "canteen") {
     if (action === "step") {
@@ -174,21 +220,17 @@ export async function api(req: Request, env: Env) {
       return await packPacket(db, u, p);
     } else if (action === "refund-step") {
       return await refundStep(db, u, p);
+    } else if (action === "config") {
+      return notify(await manageKitchenConfig(db, u, p));
     } else throw new Problem(404, "Unknown kitchen action.");
   } else if (role === "delivery") {
     if (action === "location") {
       const batch = str(p.batch, 120);
-      check(
-        typeof p.lat === "number" &&
-          Number.isFinite(p.lat) &&
-          p.lat >= -90 &&
-          p.lat <= 90 &&
-          typeof p.lng === "number" &&
-          Number.isFinite(p.lng) &&
-          p.lng >= -180 &&
-          p.lng <= 180,
-        "Valid GPS coordinates are required.",
-      );
+      const locStatus = (
+        ["live", "denied", "unavailable", "stopped"].includes(String(p.status))
+          ? String(p.status)
+          : "live"
+      ) as LocationStatus;
       const row = await one(
         db,
         "SELECT id FROM batches WHERE id=? AND partner_id=?",
@@ -201,29 +243,57 @@ export async function api(req: Request, env: Env) {
         "SELECT DISTINCT student_id FROM orders WHERE batch_id=? AND status BETWEEN 0 AND 6",
         batch,
       );
+      const scope = {
+        partnerId: u.id,
+        studentIds: batchStudents.map((s) => String(s.student_id)),
+      };
+      if (locStatus === "stopped") {
+        clearLiveLocation(batch, u.name, u.id, scope);
+        return { ok: true, status: "stopped" };
+      }
+      if (locStatus === "live") {
+        check(
+          typeof p.lat === "number" &&
+            Number.isFinite(p.lat) &&
+            p.lat >= -90 &&
+            p.lat <= 90 &&
+            typeof p.lng === "number" &&
+            Number.isFinite(p.lng) &&
+            p.lng >= -180 &&
+            p.lng <= 180,
+          "Valid GPS coordinates are required.",
+        );
+      }
       setLiveLocation(
         {
           batch,
-          lat: p.lat,
-          lng: p.lng,
+          lat: locStatus === "live" ? p.lat : null,
+          lng: locStatus === "live" ? p.lng : null,
           accuracy:
-            typeof p.accuracy === "number" && Number.isFinite(p.accuracy)
+            locStatus === "live" &&
+            typeof p.accuracy === "number" &&
+            Number.isFinite(p.accuracy)
               ? Math.round(p.accuracy)
               : undefined,
+          status: locStatus,
+          simulated: Boolean(p.simulated),
+          reason: str(p.reason, 120) || undefined,
           updatedAt: now(),
           partner: u.name,
-        },
-        {
           partnerId: u.id,
-          studentIds: batchStudents.map((s) => String(s.student_id)),
         },
+        scope,
       );
-      return { ok: true };
+      return { ok: true, status: locStatus };
     }
-    if (action === "packet") await verifyPacket(db, u, p);
+    if (action === "packet") return await verifyPacket(db, u, p);
     else if (action === "pickup") return await pickupOrder(db, u, p);
     else if (action === "route") await routeStep(db, u, p);
-    else if (action === "handoff") await handoff(db, u, p);
+    else if (action === "handoff") return await handoff(db, u, p);
+    else if (action === "delay") return await reportDelay(db, u, p);
+    else if (action === "delay-resolve") return await resolveDelay(db, u, p);
+    else if (action === "unavailable")
+      return await handleUnavailableStudent(db, u, p);
     else throw new Problem(404, "Unknown delivery action.");
     return { ok: true };
   } else if (role === "admin" && action === "exception") {
@@ -231,6 +301,10 @@ export async function api(req: Request, env: Env) {
     return { ok: true };
   } else if (role === "admin" && action === "resolve") {
     return await resolveOverdueOrder(db, u, p);
+  } else if (role === "admin" && action === "resolve-uncollected") {
+    return await resolveUncollectedOrder(db, u, p);
+  } else if (role === "admin" && action === "ticket") {
+    return await adminUpdateTicket(db, u, p);
   } else if (role === "admin" && action === "refund-step") {
     return await refundStep(db, u, p);
   } else if (role === "admin" && action === "cancel") {

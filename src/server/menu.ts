@@ -2,12 +2,17 @@ import {
   all,
   one,
   statement as q,
+  atomic,
+  guard,
   check,
   str,
   integer,
   uid,
+  now,
+  serverNow,
   type Row,
 } from "./db";
+import { broadcast } from "./realtime";
 const categories = [
   "Breakfast",
   "Lunch",
@@ -31,6 +36,113 @@ export async function manageMenu(db: D1Database, u: Row, p: Row, env: Row) {
     await q(db, "UPDATE menu SET archived=1,enabled=0 WHERE id=?", p.id).run();
     return;
   }
+  if (p.action === "pause") {
+    check(existing, "Choose an item.");
+    if (p.resume === true) {
+      await q(
+        db,
+        "UPDATE menu SET enabled=1,paused_until=NULL,pause_reason=NULL WHERE id=? AND vendor_id=?",
+        p.id,
+        u.vendor_id,
+      ).run();
+      return;
+    }
+    const mins =
+      p.durationMinutes !== undefined
+        ? integer(Number(p.durationMinutes), 1, 720)
+        : null;
+    const until = mins
+      ? new Date(serverNow().getTime() + mins * 60000).toISOString()
+      : str(p.pausedUntil, 60) || null;
+    check(until, "Choose a pause duration or reopening time.");
+    const reason = str(p.pauseReason, 160) || "Temporarily paused by kitchen";
+    await q(
+      db,
+      "UPDATE menu SET paused_until=?,pause_reason=? WHERE id=? AND vendor_id=?",
+      until,
+      reason,
+      p.id,
+      u.vendor_id,
+    ).run();
+    return;
+  }
+  if (p.action === "adjust") {
+    check(existing, "Choose an item.");
+    const delta = integer(Number(p.delta), -5000, 5000);
+    check(delta !== 0, "Enter a non-zero stock adjustment.");
+    const reason = str(p.reason, 160) || (delta > 0 ? "Manual restock" : "Manual reduction");
+    const newStock = Math.max(0, Number(existing.stock) + delta);
+    const actualDelta = newStock - Number(existing.stock);
+    const t = now();
+    await atomic(db, [
+      q(
+        db,
+        "UPDATE menu SET stock=MAX(0, stock+?) WHERE id=? AND vendor_id=?",
+        delta,
+        p.id,
+        u.vendor_id,
+      ),
+      q(
+        db,
+        "INSERT INTO stock_changes(id,menu_id,vendor_id,delta,reason,actor,at) VALUES(?,?,?,?,?,?,?)",
+        uid("SC"),
+        p.id,
+        u.vendor_id,
+        actualDelta,
+        reason,
+        u.id,
+        t,
+      ),
+    ]);
+    return;
+  }
+  if (p.action === "undo") {
+    const changeId = str(p.changeId);
+    check(changeId, "Select a stock change to undo.");
+    const ch = await one(
+      db,
+      "SELECT * FROM stock_changes WHERE id=? AND vendor_id=?",
+      changeId,
+      u.vendor_id,
+    );
+    check(ch, "Stock change not found.", 404);
+    check(!ch.undone_by, "This stock change has already been undone.", 409);
+    const undoId = uid("SC");
+    const t = now();
+    await atomic(db, [
+      guard(
+        db,
+        "EXISTS(SELECT 1 FROM stock_changes WHERE id=? AND vendor_id=? AND undone_by IS NULL)",
+        changeId,
+        u.vendor_id,
+      ),
+      q(
+        db,
+        "UPDATE menu SET stock=MAX(0, stock-?) WHERE id=? AND vendor_id=?",
+        Number(ch.delta),
+        ch.menu_id,
+        u.vendor_id,
+      ),
+      q(
+        db,
+        "INSERT INTO stock_changes(id,menu_id,vendor_id,delta,reason,actor,at) VALUES(?,?,?,?,?,?,?)",
+        undoId,
+        ch.menu_id,
+        u.vendor_id,
+        -Number(ch.delta),
+        `Undo: ${ch.reason}`,
+        u.id,
+        t,
+      ),
+      q(
+        db,
+        "UPDATE stock_changes SET undone_by=? WHERE id=?",
+        undoId,
+        changeId,
+      ),
+    ]);
+    return;
+  }
   if (p.action === "quick") {
     check(existing, "Choose an item.");
     const stock =
@@ -39,14 +151,34 @@ export async function manageMenu(db: D1Database, u: Row, p: Row, env: Row) {
         : Number(existing.stock);
     const enabled =
       p.enabled !== undefined ? (p.enabled ? 1 : 0) : Number(existing.enabled);
-    await q(
-      db,
-      "UPDATE menu SET stock=?,enabled=? WHERE id=? AND vendor_id=?",
-      stock,
-      enabled,
-      p.id,
-      u.vendor_id,
-    ).run();
+    const delta = stock - Number(existing.stock);
+    const stmts = [
+      q(
+        db,
+        "UPDATE menu SET stock=?,enabled=?,paused_until=CASE WHEN ?=1 THEN NULL ELSE paused_until END WHERE id=? AND vendor_id=?",
+        stock,
+        enabled,
+        enabled,
+        p.id,
+        u.vendor_id,
+      ),
+    ];
+    if (delta !== 0) {
+      stmts.push(
+        q(
+          db,
+          "INSERT INTO stock_changes(id,menu_id,vendor_id,delta,reason,actor,at) VALUES(?,?,?,?,?,?,?)",
+          uid("SC"),
+          p.id,
+          u.vendor_id,
+          delta,
+          str(p.reason, 160) || (stock === 0 ? "Marked sold out" : "Quick stock update"),
+          u.id,
+          now(),
+        ),
+      );
+    }
+    await atomic(db, stmts);
     return;
   }
   const name = str(p.name, 80),
@@ -101,6 +233,7 @@ export async function manageMenu(db: D1Database, u: Row, p: Row, env: Row) {
       u.vendor_id,
       "New",
     ).run();
+  broadcast("sync", { kind: "stock_updated", vendorId: u.vendor_id, eventTime: now() });
 }
 
 async function uploadPhoto(image: string, env: Row) {

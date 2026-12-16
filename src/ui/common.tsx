@@ -76,31 +76,45 @@ export function Header() {
       <div className="navwrap">
         <Brand />
         <nav className={mobile ? "mobile-open" : ""}>
-          {links.map(([p, n]) => (
-            <button
-              key={p}
-              className={
-                c.page === p || (c.page === "menu" && p === "home")
-                  ? "current"
-                  : ""
-              }
-              onClick={() => nav(p)}
-            >
-              {p === "assistant" && <Sparkles size={15} />} {n}
-            </button>
-          ))}
+          {links.map(([p, n]) => {
+            const isCurrent =
+              c.page === p || (c.page === "menu" && p === "home");
+            return (
+              <button
+                key={p}
+                className={isCurrent ? "current" : ""}
+                aria-current={isCurrent ? "page" : undefined}
+                onClick={() => nav(p)}
+              >
+                {p === "assistant" && <Sparkles size={15} aria-hidden="true" />}{" "}
+                {n}
+              </button>
+            );
+          })}
         </nav>
         <div className="navright">
           <span className="campus-location">
-            <MapPin size={16} /> Aditya University
+            <MapPin size={16} aria-hidden="true" /> Aditya University
           </span>
+          {!staff && c.user && (
+            <button
+              type="button"
+              className={
+                "mobile-pass-link" + (c.page === "pass" ? " current" : "")
+              }
+              onClick={() => nav("pass")}
+              aria-label="Open Campus Pass"
+            >
+              <Ticket size={15} aria-hidden="true" /> Pass
+            </button>
+          )}
           {!staff && count > 0 && (
             <button
               className="cart-link"
               onClick={c.openCart}
-              aria-label="View cart"
+              aria-label={`View bag (${count} ${count === 1 ? "item" : "items"})`}
             >
-              <ShoppingBag size={18} />
+              <ShoppingBag size={18} aria-hidden="true" />
               {count}
             </button>
           )}
@@ -110,37 +124,48 @@ export function Header() {
                 className="avatar"
                 onClick={() => setAccount(!account)}
                 aria-label="Account menu"
+                aria-expanded={account}
               >
                 {c.user.name.slice(0, 1)}
-                <ChevronDown size={13} />
+                <ChevronDown size={13} aria-hidden="true" />
               </button>
               {account && (
                 <div className="account-pop">
                   <strong>{c.user.name}</strong>
                   <small>{c.user.email}</small>
+                  {!staff && (
+                    <button
+                      onClick={() => nav("pass")}
+                    >
+                      <Ticket size={16} aria-hidden="true" /> Campus Pass
+                    </button>
+                  )}
                   <button
                     onClick={() => {
                       setAccount(false);
                       void c.signout();
                     }}
                   >
-                    <LogOut size={16} /> Switch account
+                    <LogOut size={16} aria-hidden="true" /> Switch account
                   </button>
                 </div>
               )}
             </div>
           ) : (
             <button className="btn dark navlogin" onClick={() => c.login()}>
-              <UserRound size={16} /> Log in
+              <UserRound size={16} aria-hidden="true" /> Log in
             </button>
           )}
-          <button
-            aria-label="Toggle navigation"
-            className="mobile-menu iconbtn"
-            onClick={() => setMobile(!mobile)}
-          >
-            <Menu />
-          </button>
+          {staff && (
+            <button
+              aria-label="Toggle navigation"
+              aria-expanded={mobile}
+              className="mobile-menu iconbtn"
+              onClick={() => setMobile(!mobile)}
+            >
+              <Menu />
+            </button>
+          )}
         </div>
       </div>
     </header>
@@ -324,60 +349,185 @@ export function Diet({ veg }: { veg: boolean }) {
 }
 export function MealCard({ m }: { m: Data }) {
   const c = useCampus();
+  const [details, setDetails] = useState(false);
   const qty = c.cart[m.id] || 0;
-  const available = m.stock > 0 && m.enabled;
+  const paused = Boolean(m.paused);
+  const overloaded = m.workloadStatus === "OVERLOADED";
+  const available = m.stock > 0 && m.enabled && !paused && !overloaded;
+  const wait = Number(m.estimatedWaitMin || 0);
+  const estCollection = Number(m.prep || 10) + wait + 6;
   return (
-    <article className="meal-card">
-      <div className="meal-photo">
-        <img src={m.image} alt={m.name} loading="lazy" />
-        <span className="photo-time">
-          <Clock3 size={13} />
-          {m.prep} min
-        </span>
-        {!available && <span className="sold-out">Sold out</span>}
-      </div>
-      <div className="meal-details">
-        <div className="food-title">
-          <div>
-            <Diet veg={!!m.veg} />
-            <h3>{m.name}</h3>
-          </div>
-          <span className="rating" title="Sample rating">
-            <Star size={11} fill="currentColor" />
-            {m.rating}
+    <>
+      <article className="meal-card">
+        <div
+          className="meal-photo"
+          role="button"
+          tabIndex={0}
+          aria-label={`View details for ${m.name} from ${m.vendor}`}
+          onClick={() => setDetails(true)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              setDetails(true);
+            }
+          }}
+          style={{ cursor: "pointer" }}
+        >
+          <img src={m.image} alt={m.name} loading="lazy" />
+          <span className="photo-time">
+            <Clock3 size={13} aria-hidden="true" />
+            {m.prep + wait} min
           </span>
-        </div>
-        <p className="vendor-line">{m.vendor}</p>
-        <div className="price-row">
-          <b>{rupees(m.price)}</b>
-          {qty ? (
-            <div className="stepper">
-              <button
-                onClick={() => c.setQty(m.id, qty - 1)}
-                aria-label={"Remove one " + m.name}
-              >
-                <Minus size={14} />
-              </button>
-              <span>{qty}</span>
-              <button
-                onClick={() => c.add(m.id)}
-                aria-label={"Add one " + m.name}
-              >
-                <Plus size={14} />
-              </button>
-            </div>
-          ) : (
-            <button
-              className="add-btn"
-              disabled={!available}
-              onClick={() => c.add(m.id)}
-            >
-              Add <Plus size={14} />
-            </button>
+          {(!m.stock || !m.enabled) && <span className="sold-out">Sold out</span>}
+          {m.stock > 0 && m.enabled && paused && (
+            <span className="sold-out">
+              Paused
+              {m.paused_until ? ` until ${formatCampusTime(m.paused_until)}` : ""}
+            </span>
+          )}
+          {m.stock > 0 && m.enabled && !paused && overloaded && (
+            <span className="sold-out">Kitchen busy</span>
           )}
         </div>
-      </div>
-    </article>
+        <div className="meal-details">
+          <div
+            className="food-title"
+            role="button"
+            tabIndex={0}
+            aria-label={`View details for ${m.name} from ${m.vendor}`}
+            onClick={() => setDetails(true)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                setDetails(true);
+              }
+            }}
+            style={{ cursor: "pointer" }}
+          >
+            <div>
+              {m.veg !== null && m.veg !== undefined && <Diet veg={!!m.veg} />}
+              <h3>{m.name}</h3>
+            </div>
+            <span className="rating" title="Sample rating">
+              <Star size={11} fill="currentColor" aria-hidden="true" />
+              {m.rating}
+            </span>
+          </div>
+          <p className="vendor-line">
+            {m.vendor}
+            {m.workloadStatus === "BUSY" ? ` · Busy (+${wait}m)` : ""}
+          </p>
+          <div className="price-row">
+            <b>{rupees(m.price)}</b>
+            {qty ? (
+              <div className="stepper">
+                <button
+                  onClick={() => c.setQty(m.id, qty - 1)}
+                  aria-label={`Remove one ${m.name} from ${m.vendor}`}
+                >
+                  <Minus size={14} aria-hidden="true" />
+                </button>
+                <span>{qty}</span>
+                <button
+                  onClick={() => c.add(m.id)}
+                  aria-label={`Add one ${m.name} from ${m.vendor}`}
+                >
+                  <Plus size={14} aria-hidden="true" />
+                </button>
+              </div>
+            ) : (
+              <button
+                className="add-btn"
+                disabled={!available}
+                aria-label={`Add ${m.name} from ${m.vendor} to bag`}
+                onClick={() => c.add(m.id)}
+              >
+                Add <Plus size={14} aria-hidden="true" />
+              </button>
+            )}
+          </div>
+        </div>
+      </article>
+      {details && (
+        <Modal title={m.name} close={() => setDetails(false)}>
+          <img
+            src={m.image}
+            alt={m.name}
+            style={{
+              width: "100%",
+              maxHeight: "220px",
+              objectFit: "cover",
+              borderRadius: "12px",
+            }}
+          />
+          <p>
+            <strong>{m.vendor}</strong> · {m.category} ·{" "}
+            {m.veg === 1 || m.veg === true
+              ? "Vegetarian"
+              : m.veg === 0 || m.veg === false
+                ? "Non-vegetarian"
+                : "Dietary info unavailable"}
+          </p>
+          {m.description && <p>{m.description}</p>}
+          <div className="summary">
+            <span>
+              Price<b>{rupees(m.price)}</b>
+            </span>
+            {m.portion && (
+              <span>
+                Portion<b>{m.portion}</b>
+              </span>
+            )}
+            <span>
+              Kitchen preparation time<b>{m.prep} min</b>
+            </span>
+            <span>
+              Estimated collection time<b>~{estCollection} min</b>
+            </span>
+            <span>
+              Availability
+              <b>
+                {available
+                  ? `${m.stock} available`
+                  : paused
+                    ? `Paused${m.paused_until ? ` until ${formatCampusTime(m.paused_until)}` : ""}`
+                    : overloaded
+                      ? "Kitchen overloaded"
+                      : "Sold out"}
+              </b>
+            </span>
+          </div>
+          <div className="actions">
+            {qty ? (
+              <div className="stepper">
+                <button
+                  onClick={() => c.setQty(m.id, qty - 1)}
+                  aria-label={`Remove one ${m.name} from ${m.vendor}`}
+                >
+                  <Minus size={14} aria-hidden="true" />
+                </button>
+                <span>{qty}</span>
+                <button
+                  onClick={() => c.add(m.id)}
+                  aria-label={`Add one ${m.name} from ${m.vendor}`}
+                >
+                  <Plus size={14} aria-hidden="true" />
+                </button>
+              </div>
+            ) : (
+              <button
+                className="btn primary full"
+                disabled={!available}
+                aria-label={`Add ${m.name} from ${m.vendor} to bag`}
+                onClick={() => c.add(m.id)}
+              >
+                {available ? `Add to bag · ${rupees(m.price)}` : "Unavailable"}
+              </button>
+            )}
+          </div>
+        </Modal>
+      )}
+    </>
   );
 }
 export function Empty({ children }: { children: ReactNode }) {

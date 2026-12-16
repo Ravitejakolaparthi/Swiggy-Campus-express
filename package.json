@@ -10,7 +10,8 @@
     "dev": "node scripts/dev.mjs",
     "start": "node --env-file-if-exists=.env scripts/local.mjs",
     "build": "node scripts/build.mjs",
-    "test": "node --test tests/workflow.test.mjs tests/portal-consistency.test.mjs tests/payments-refunds.test.mjs",
+    "demo:init": "node scripts/init-demo.mjs",
+    "test": "node --test tests/workflow.test.mjs tests/portal-consistency.test.mjs tests/payments-refunds.test.mjs tests/workload-order-now.test.mjs",
     "typecheck": "tsc --noEmit",
     "test:pg": "node --test tests/pg.test.mjs"
   },

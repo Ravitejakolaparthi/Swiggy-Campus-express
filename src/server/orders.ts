@@ -17,7 +17,12 @@ import {
   type Row,
 } from "./db";
 import { resolveOrderSchedule, statusName } from "../shared";
-import { emitOrderEvent } from "./realtime";
+import { clearLiveLocation, emitOrderEvent } from "./realtime";
+import {
+  evaluateOrderNow,
+  isPausedNow,
+  loadAllWorkloads,
+} from "./workload";
 export async function checkout(db: D1Database, u: Row, p: Row) {
   check(
     p.confirmed === true,
@@ -61,20 +66,24 @@ export async function checkout(db: D1Database, u: Row, p: Row) {
   const items: Row[] = [];
   let total = 0,
     units = 0;
+  const isOrderNow = p.orderMode === "now";
   const slotRows = await all(db, "SELECT * FROM slots WHERE id=?", str(p.slot));
+  const atNow = serverNow();
   const schedule = resolveOrderSchedule({
     slots: slotRows,
     slotId: str(p.slot),
     requestedDate: str(p.date),
-    at: serverNow(),
+    at: atNow,
   });
   const slot = schedule.slot;
   check(slot, "Choose a lunch slot.");
-  check(
-    !schedule.slotExpired,
-    "This lunch slot has closed for today. Choose an upcoming slot.",
-    409,
-  );
+  if (!isOrderNow) {
+    check(
+      !schedule.slotExpired,
+      "This lunch slot has closed for today. Choose an upcoming slot.",
+      409,
+    );
+  }
   const point = await one(
     db,
     "SELECT p.* FROM points p JOIN buildings b ON p.building_id=b.id WHERE p.id=? AND b.id=? AND b.college_id=?",
@@ -88,6 +97,8 @@ export async function checkout(db: D1Database, u: Row, p: Row) {
     schedule.dateMatches,
     "Choose today's service date.",
   );
+  const workloads = await loadAllWorkloads(db, atNow);
+  const t = now();
   for (const line of p.items) {
     const id = str(line.id),
       qty = integer(line.qty, 1, 30);
@@ -99,9 +110,15 @@ export async function checkout(db: D1Database, u: Row, p: Row) {
       id,
     );
     check(
-      dish &&
-        dish.stock + Number(returned.find((l) => l.menu_id === id)?.qty || 0) >=
-          qty &&
+      dish && !isPausedNow(dish.paused_until, t),
+      dish?.paused_until
+        ? `${dish.name} is temporarily paused until ${dish.paused_until}.`
+        : "A selected item is unavailable for this slot.",
+      409,
+    );
+    check(
+      dish.stock + Number(returned.find((l) => l.menu_id === id)?.qty || 0) >=
+        qty &&
         dish.slots.split(",").includes(slot.id),
       "A selected item is unavailable for this slot.",
       409,
@@ -119,10 +136,38 @@ export async function checkout(db: D1Database, u: Row, p: Row) {
     "Prices have changed. Review the current total before confirming.",
     409,
   );
-  const v = items[0].vendor_id,
-    id = "CE-" + crypto.randomUUID().slice(0, 8).toUpperCase(),
+  const v = items[0].vendor_id;
+  const vendorWorkload = workloads[String(v)];
+  if (vendorWorkload) {
+    check(
+      !vendorWorkload.paused,
+      vendorWorkload.reason || "This canteen is temporarily paused.",
+      409,
+    );
+    check(
+      vendorWorkload.status !== "OVERLOADED",
+      `${vendorWorkload.vendorName} is currently overloaded (${vendorWorkload.reason}). Try another canteen or later slot.`,
+      409,
+    );
+  }
+  if (isOrderNow) {
+    const evalNow = await evaluateOrderNow(
+      db,
+      {
+        items: p.items.map((x: Row) => ({ id: str(x.id), qty: Number(x.qty) })),
+        buildingId: str(p.building),
+        pointId: point.id,
+        slotId: slot.id,
+        pickupMode: p.pickupMode === "direct" ? "direct" : "delivery",
+        minEatingMin: p.minEatingMin,
+        partnerAvailable: p.partnerAvailable,
+      },
+      atNow,
+    );
+    check(evalNow.feasible, evalNow.reason, 409);
+  }
+  const id = "CE-" + crypto.randomUUID().slice(0, 8).toUpperCase(),
     base = date + "-" + slot.id + "-" + point.id,
-    t = now(),
     stmts = [];
   const simulateOutcome =
     paymentMethod === "online" &&
@@ -203,6 +248,39 @@ export async function checkout(db: D1Database, u: Row, p: Row) {
     slot.id,
     date,
   );
+  const pointBookedRow = await one(
+    db,
+    "SELECT coalesce(sum(l.qty),0) n FROM lines l JOIN orders o ON o.id=l.order_id JOIN batches b ON b.id=o.batch_id WHERE o.status BETWEEN 0 AND 6 AND b.service_date=? AND b.slot_id=? AND b.point_id=?",
+    date,
+    slot.id,
+    point.id,
+  );
+  const pointBooked = Number(pointBookedRow?.n || 0);
+  const pointCap = Number(point.capacity || 48);
+  const priorPointUnits =
+    prior && prior.batch_id === open?.id
+      ? (await one(db, "SELECT coalesce(sum(qty),0) n FROM lines WHERE order_id=?", prior.id))
+          ?.n || 0
+      : 0;
+  if (pointBooked - Number(priorPointUnits) + units > pointCap) {
+    const remaining = Math.max(0, pointCap - pointBooked + Number(priorPointUnits));
+    const altSlots = await all(
+      db,
+      "SELECT s.id,s.label FROM slots s WHERE s.id<>? AND (? + (SELECT coalesce(sum(l.qty),0) FROM lines l JOIN orders o ON o.id=l.order_id JOIN batches b ON b.id=o.batch_id WHERE o.status BETWEEN 0 AND 6 AND b.service_date=? AND b.slot_id=s.id AND b.point_id=?)) <= ?",
+      slot.id,
+      units,
+      date,
+      point.id,
+      pointCap,
+    );
+    const altHint = altSlots.length
+      ? ` Try ${altSlots.map((s) => s.label).slice(0, 2).join(" or ")} instead.`
+      : " Try another collection point or lunch slot.";
+    throw new Problem(
+      409,
+      `${point.name} only has ${remaining} packet ${remaining === 1 ? "slot" : "slots"} remaining for ${slot.label}.${altHint}`,
+    );
+  }
   const batch = open?.id || (waves?.n ? base + "-R" + (waves.n + 1) : base);
   if (prior)
     stmts.push(
@@ -318,6 +396,13 @@ export async function checkout(db: D1Database, u: Row, p: Row) {
     );
   stmts.push(
     q(db, "INSERT INTO events VALUES(?,?,0,?,?)", uid("E"), id, t, u.id),
+    notifyStmt(
+      db,
+      u.id,
+      id,
+      `Order ${id} confirmed for ${slot.label}.`,
+      t,
+    ),
     q(
       db,
       "UPDATE users SET building_id=?,slot_id=? WHERE id=?",
@@ -580,6 +665,26 @@ function refund(
   );
   return stmts;
 }
+function notifyStmt(
+  db: D1Database,
+  studentId: string,
+  orderId: string,
+  message: string,
+  t: string,
+) {
+  return q(
+    db,
+    "INSERT INTO notifications(id,student_id,order_id,message,at) SELECT ?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM notifications WHERE student_id=? AND order_id=? AND message=?)",
+    uid("N"),
+    studentId,
+    orderId,
+    message,
+    t,
+    studentId,
+    orderId,
+    message,
+  );
+}
 function transition(
   db: D1Database,
   id: string,
@@ -613,7 +718,18 @@ export async function kitchenStep(db: D1Database, u: Row, p: Row) {
   );
   const t = now();
   const next = o.status + 1;
-  const stmts = [...transition(db, p.order, o.status, next, u.id, t)];
+  const stmts = [
+    ...transition(db, p.order, o.status, next, u.id, t),
+    notifyStmt(
+      db,
+      o.student_id,
+      o.id,
+      next === 1
+        ? `Kitchen started preparing order ${o.id}.`
+        : `Order ${o.id} is packed and ready for delivery pickup.`,
+      t,
+    ),
+  ];
   if (next === 1) {
     stmts.push(
       q(
@@ -816,18 +932,23 @@ export async function kitchenReject(db: D1Database, u: Row, p: Row) {
   };
 }
 export async function verifyPacket(db: D1Database, u: Row, p: Row) {
-  const code = str(p.code, 100).toUpperCase(),
-    row = await one(
-      db,
-      "SELECT pk.*,o.id AS oid,o.student_id,o.vendor_id,o.batch_id,o.status,o.payment_status,b.partner_id,v.route FROM packets pk JOIN lines l ON pk.line_id=l.id JOIN orders o ON o.id=l.order_id JOIN vendors v ON v.id=o.vendor_id JOIN batches b ON b.id=o.batch_id WHERE pk.code=?",
-      code,
-    );
+  const code = str(p.code, 100).toUpperCase();
+  check(code.length >= 3, "Enter or scan a valid packet QR code.", 400);
+  const row = await one(
+    db,
+    "SELECT pk.*,o.id AS oid,o.student_id,o.vendor_id,o.batch_id,o.status,o.payment_status,b.partner_id,v.route,v.name AS vendor FROM packets pk JOIN lines l ON pk.line_id=l.id JOIN orders o ON o.id=l.order_id JOIN vendors v ON v.id=o.vendor_id JOIN batches b ON b.id=o.batch_id WHERE pk.code=?",
+    code,
+  );
+  check(row, "Invalid or unrecognized packet QR code.", 400);
   check(
-    row &&
-      row.oid === p.order &&
-      (u.role === "canteen"
-        ? row.vendor_id === u.vendor_id
-        : row.partner_id === u.id),
+    row.oid === p.order,
+    `Incorrect packet: ${code} belongs to order ${row.oid} (${row.vendor}), not ${p.order}.`,
+    403,
+  );
+  check(
+    u.role === "canteen"
+      ? row.vendor_id === u.vendor_id
+      : row.partner_id === u.id,
     "Packet code does not match the assigned order.",
     403,
   );
@@ -838,7 +959,7 @@ export async function verifyPacket(db: D1Database, u: Row, p: Row) {
   );
   check(
     !row.verified_at,
-    "This packet has already been picked up.",
+    `Duplicate scan: packet ${code} is already verified.`,
     409,
   );
   check(
@@ -905,7 +1026,25 @@ export async function verifyPacket(db: D1Database, u: Row, p: Row) {
     ),
   );
   await atomic(db, s);
-  const updated = await one(db, "SELECT status FROM orders WHERE id=?", row.oid);
+  const [updated, counts] = await Promise.all([
+    one(db, "SELECT status FROM orders WHERE id=?", row.oid),
+    one(
+      db,
+      "SELECT count(*) total, coalesce(sum(case when pk.verified_at is not null then 1 else 0 end),0) verified FROM packets pk JOIN lines l ON pk.line_id=l.id WHERE l.order_id=?",
+      row.oid,
+    ),
+  ]);
+  if (updated?.status === 3) {
+    await atomic(db, [
+      notifyStmt(
+        db,
+        row.student_id,
+        row.oid,
+        `Delivery partner picked up order ${row.oid}.`,
+        t,
+      ),
+    ]);
+  }
   emitOrderEvent(
     updated?.status === 3 ? "agent_pickup" : "packet_verified",
     {
@@ -921,6 +1060,16 @@ export async function verifyPacket(db: D1Database, u: Row, p: Row) {
       partnerId: row.partner_id,
     },
   );
+  const totalPackets = Number(counts?.total || 0);
+  const verifiedCount = Number(counts?.verified || 0);
+  return {
+    id: row.oid,
+    code,
+    verifiedCount,
+    totalPackets,
+    remainingPackets: Math.max(0, totalPackets - verifiedCount),
+    completedPickup: updated?.status === 3,
+  };
 }
 export async function pickupOrder(db: D1Database, u: Row, p: Row) {
   const o = await one(
@@ -945,6 +1094,18 @@ export async function pickupOrder(db: D1Database, u: Row, p: Row) {
     "Order must be marked ready by the canteen before pickup.",
     409,
   );
+  if (p.requirePacketVerification === true) {
+    const unverified = await one(
+      db,
+      "SELECT count(*) n FROM packets pk JOIN lines l ON pk.line_id=l.id WHERE l.order_id=? AND pk.verified_at IS NULL",
+      o.id,
+    );
+    check(
+      Number(unverified?.n || 0) === 0,
+      `Verify all ${Number(unverified?.n || 0)} remaining packets before confirming pickup, or use manual fallback.`,
+      409,
+    );
+  }
   const t = now();
   const s = [
     guard(
@@ -979,6 +1140,13 @@ export async function pickupOrder(db: D1Database, u: Row, p: Row) {
       o.id,
     ),
     ...transition(db, o.id, 2, 3, u.id, t),
+    notifyStmt(
+      db,
+      o.student_id,
+      o.id,
+      `Delivery partner picked up order ${o.id}.`,
+      t,
+    ),
   );
   await atomic(db, s);
   emitOrderEvent(
@@ -1028,14 +1196,33 @@ export async function routeStep(db: D1Database, u: Row, p: Row) {
   ];
   if (from === 3)
     s.push(q(db, "UPDATE batches SET departed=1 WHERE id=?", b.id));
+  if (from === 4) {
+    s.push(
+      q(
+        db,
+        "UPDATE delivery_delays SET active=0,resolved_at=?,resolved_by=? WHERE batch_id=? AND active=1",
+        t,
+        u.id,
+        b.id,
+      ),
+    );
+  }
   for (const o of active) {
     s.push(...transition(db, o.id, from, from + 1, u.id, t));
+    if (from === 4)
+      s.push(
+        notifyStmt(
+          db,
+          o.student_id,
+          o.id,
+          `Delivery partner arrived at your collection point for ${o.id}.`,
+          t,
+        ),
+      );
     if (from === 5)
       s.push(
-        q(
+        notifyStmt(
           db,
-          "INSERT INTO notifications VALUES(?,?,?,?,?)",
-          uid("N"),
           o.student_id,
           o.id,
           "Your lunch is ready at your collection point.",
@@ -1084,6 +1271,20 @@ export async function handoff(db: D1Database, u: Row, p: Row) {
   const actions = [
     ...transition(db, o.id, 6, 7, u.id, t),
     q(db, "INSERT INTO verifications VALUES(?,?,?)", o.id, u.id, t),
+    q(
+      db,
+      "UPDATE uncollected_orders SET status='collected',resolved_at=?,resolved_by=?,resolution_action='late_collect',resolution_note='Collected by student' WHERE order_id=? AND status IN ('waiting','unavailable')",
+      t,
+      u.id,
+      o.id,
+    ),
+    notifyStmt(
+      db,
+      o.student_id,
+      o.id,
+      `Order ${o.id} collected. Enjoy your meal!`,
+      t,
+    ),
   ];
   const reward = await one(
     db,
@@ -1111,6 +1312,14 @@ export async function handoff(db: D1Database, u: Row, p: Row) {
     );
   }
   await atomic(db, actions);
+  const remainingInBatch = await one(
+    db,
+    "SELECT count(*) n FROM orders WHERE batch_id=? AND status BETWEEN 0 AND 6",
+    o.batch_id,
+  );
+  if (Number(remainingInBatch?.n || 0) === 0) {
+    clearLiveLocation(o.batch_id, u.name, u.id, { partnerId: u.id });
+  }
   emitOrderEvent(
     "order_delivered",
     {
@@ -1122,6 +1331,7 @@ export async function handoff(db: D1Database, u: Row, p: Row) {
     },
     { studentId: o.student_id, vendorId: o.vendor_id, partnerId: u.id },
   );
+  return { id: o.id, status: 7, collectedAt: t };
 }
 export async function defer(db: D1Database, u: Row, p: Row) {
   const reason = str(p.reason, 200);
@@ -1962,5 +2172,497 @@ export async function adminCancel(db: D1Database, u: Row, p: Row) {
     status: -1,
     payment_status: refundStatus,
     alreadyCancelled: false,
+  };
+}
+
+export async function manageKitchenConfig(db: D1Database, u: Row, p: Row) {
+  check(u.role === "canteen" && u.vendor_id, "Canteen access required.", 403);
+  const vendor = await one(db, "SELECT * FROM vendors WHERE id=?", u.vendor_id);
+  check(vendor, "Canteen not found.", 404);
+  if (p.action === "pause") {
+    if (p.resume === true) {
+      await q(
+        db,
+        "UPDATE vendors SET paused_until=NULL,pause_reason=NULL WHERE id=?",
+        u.vendor_id,
+      ).run();
+      return { paused: false, pausedUntil: null };
+    }
+    const mins =
+      p.durationMinutes !== undefined
+        ? integer(Number(p.durationMinutes), 1, 720)
+        : null;
+    const until = mins
+      ? new Date(serverNow().getTime() + mins * 60000).toISOString()
+      : str(p.pausedUntil, 60) || null;
+    check(until, "Choose a pause duration or reopening time.");
+    const reason = str(p.pauseReason, 160) || "Kitchen temporarily paused";
+    await q(
+      db,
+      "UPDATE vendors SET paused_until=?,pause_reason=? WHERE id=?",
+      until,
+      reason,
+      u.vendor_id,
+    ).run();
+    return { paused: true, pausedUntil: until, pauseReason: reason };
+  }
+  const staffCount =
+    p.staffCount !== undefined
+      ? integer(Number(p.staffCount), 1, 50)
+      : Number(vendor.staff_count || 3);
+  const parallelCapacity =
+    p.parallelCapacity !== undefined
+      ? integer(Number(p.parallelCapacity), 1, 50)
+      : Number(vendor.parallel_capacity || 6);
+  const packingMin =
+    p.packingMin !== undefined
+      ? integer(Number(p.packingMin), 1, 30)
+      : Number(vendor.packing_min || 4);
+  const capacity =
+    p.capacity !== undefined
+      ? integer(Number(p.capacity), 5, 500)
+      : Number(vendor.capacity || 60);
+  const directPickup =
+    p.directPickup !== undefined
+      ? p.directPickup
+        ? 1
+        : 0
+      : Number(vendor.direct_pickup ?? 1);
+  await q(
+    db,
+    "UPDATE vendors SET staff_count=?,parallel_capacity=?,packing_min=?,capacity=?,direct_pickup=? WHERE id=?",
+    staffCount,
+    parallelCapacity,
+    packingMin,
+    capacity,
+    directPickup,
+    u.vendor_id,
+  ).run();
+  return { staffCount, parallelCapacity, packingMin, capacity, directPickup };
+}
+
+export const DELAY_REASONS = [
+  "Food preparation delayed",
+  "Waiting for remaining packets",
+  "Campus gate delay",
+  "Heavy campus movement",
+  "Technical issue",
+  "Other",
+] as const;
+
+export const UNCOLLECTED_WAIT_MINUTES = 10;
+export const AUTHORIZED_HOLDING_LOCATIONS = [
+  "Main Gate Security Desk",
+  "Canteen Holding Counter",
+  "Student Affairs Helpdesk",
+] as const;
+
+function formatClockMin(m: number) {
+  const hr = Math.floor(m / 60) % 24;
+  return `${hr % 12 || 12}:${String(m % 60).padStart(2, "0")} ${hr >= 12 ? "PM" : "AM"}`;
+}
+
+export async function reportDelay(db: D1Database, u: Row, p: Row) {
+  const batchId = str(p.batch, 120);
+  const b = await one(
+    db,
+    "SELECT b.*,s.start_min FROM batches b JOIN slots s ON s.id=b.slot_id WHERE b.id=? AND b.partner_id=?",
+    batchId,
+    u.id,
+  );
+  check(b, "Assigned delivery batch not found.", 404);
+  const reason = str(p.reason, 80);
+  check(
+    (DELAY_REASONS as readonly string[]).includes(reason),
+    "Choose a valid delay reason.",
+  );
+  const delayMin = integer(p.delayMinutes ?? 10, 1, 180);
+  const previousEtaMin = Number(b.start_min);
+  const updatedEtaMin =
+    p.updatedEtaMin !== undefined
+      ? integer(p.updatedEtaMin, 300, 1439)
+      : Math.min(1439, previousEtaMin + delayMin);
+  const notes = str(p.notes, 200);
+  const orderId = str(p.order, 80) || null;
+  const activeOrders = await all(
+    db,
+    "SELECT id,student_id,vendor_id,status,payment_status FROM orders WHERE batch_id=? AND status BETWEEN 0 AND 6",
+    batchId,
+  );
+  check(activeOrders.length > 0, "No active orders in this delivery batch.", 409);
+  const t = now();
+  const id = uid("D");
+  const stmts = [
+    q(
+      db,
+      "UPDATE delivery_delays SET active=0,resolved_at=?,resolved_by=? WHERE batch_id=? AND active=1",
+      t,
+      u.id,
+      batchId,
+    ),
+    q(
+      db,
+      "INSERT INTO delivery_delays(id,batch_id,order_id,reason,notes,previous_eta_min,updated_eta_min,actor,active,created_at) VALUES(?,?,?,?,?,?,?,?,1,?)",
+      id,
+      batchId,
+      orderId,
+      reason,
+      notes || null,
+      previousEtaMin,
+      updatedEtaMin,
+      u.id,
+      t,
+    ),
+  ];
+  for (const o of activeOrders) {
+    stmts.push(
+      notifyStmt(
+        db,
+        o.student_id,
+        o.id,
+        `Delivery delayed (${reason}). Previous ETA ${formatClockMin(previousEtaMin)}, updated ETA ${formatClockMin(updatedEtaMin)}.`,
+        t,
+      ),
+    );
+  }
+  await atomic(db, stmts);
+  const vendorIds = [...new Set(activeOrders.map((o) => String(o.vendor_id)))];
+  for (const vid of vendorIds) {
+    emitOrderEvent(
+      "delivery_delayed",
+      { batchId, orderId: orderId || undefined, eventTime: t },
+      {
+        partnerId: u.id,
+        vendorId: vid,
+        studentIds: activeOrders.map((o) => String(o.student_id)),
+      },
+    );
+  }
+  return {
+    id,
+    batchId,
+    reason,
+    previousEtaMin,
+    updatedEtaMin,
+    active: 1,
+    createdAt: t,
+  };
+}
+
+export async function resolveDelay(db: D1Database, u: Row, p: Row) {
+  const batchId = str(p.batch, 120);
+  const b = await one(db, "SELECT * FROM batches WHERE id=?", batchId);
+  check(b, "Delivery batch not found.", 404);
+  if (u.role === "delivery") {
+    check(b.partner_id === u.id, "This batch belongs to another partner.", 403);
+  }
+  const t = now();
+  await q(
+    db,
+    "UPDATE delivery_delays SET active=0,resolved_at=?,resolved_by=? WHERE batch_id=? AND active=1",
+    t,
+    u.id,
+    batchId,
+  ).run();
+  const activeOrders = await all(
+    db,
+    "SELECT id,student_id,vendor_id FROM orders WHERE batch_id=? AND status BETWEEN 0 AND 6",
+    batchId,
+  );
+  emitOrderEvent(
+    "delay_resolved",
+    { batchId, eventTime: t },
+    {
+      partnerId: b.partner_id,
+      studentIds: activeOrders.map((o) => String(o.student_id)),
+    },
+  );
+  return { batchId, resolvedAt: t };
+}
+
+export async function handleUnavailableStudent(
+  db: D1Database,
+  u: Row,
+  p: Row,
+) {
+  const orderId = str(p.order, 80);
+  const action =
+    p.action === "remind"
+      ? "remind"
+      : p.action === "mark_unavailable"
+        ? "mark_unavailable"
+        : "";
+  check(action, "Choose a valid action (remind or mark_unavailable).");
+  const o = await one(
+    db,
+    "SELECT o.*,b.partner_id FROM orders o JOIN batches b ON b.id=o.batch_id WHERE o.id=? AND b.partner_id=?",
+    orderId,
+    u.id,
+  );
+  check(o, "Assigned order not found.", 404);
+  check(
+    o.status === 6,
+    "Order must be at the collection point (Ready for Collection) before marking unavailable.",
+    409,
+  );
+  const t = now();
+  const waitMinutes = integer(p.waitMinutes ?? UNCOLLECTED_WAIT_MINUTES, 1, 60);
+  const arrivalEvent = await one(
+    db,
+    "SELECT at FROM events WHERE order_id=? AND status=5 ORDER BY at DESC LIMIT 1",
+    o.id,
+  );
+  const arrivalAt = String(arrivalEvent?.at || t);
+  const existing = await one(
+    db,
+    "SELECT * FROM uncollected_orders WHERE order_id=?",
+    o.id,
+  );
+
+  if (action === "remind") {
+    await atomic(db, [
+      existing
+        ? q(
+            db,
+            "UPDATE uncollected_orders SET reminder_sent_at=? WHERE order_id=?",
+            t,
+            o.id,
+          )
+        : q(
+            db,
+            "INSERT INTO uncollected_orders(order_id,batch_id,student_id,arrival_at,wait_minutes,reminder_sent_at,status) VALUES(?,?,?,?,?,?,'waiting')",
+            o.id,
+            o.batch_id,
+            o.student_id,
+            arrivalAt,
+            waitMinutes,
+            t,
+          ),
+      notifyStmt(
+        db,
+        o.student_id,
+        o.id,
+        `Reminder: Your meal ${o.id} is waiting at the collection point. Please collect within ${waitMinutes} minutes.`,
+        t,
+      ),
+    ]);
+    emitOrderEvent(
+      "student_reminder",
+      { orderId: o.id, batchId: o.batch_id, status: o.status, eventTime: t },
+      { studentId: o.student_id, vendorId: o.vendor_id, partnerId: u.id },
+    );
+    return { orderId: o.id, status: existing?.status || "waiting", reminderSentAt: t };
+  }
+
+  const holdingLocation = str(p.holdingLocation, 120);
+  check(
+    holdingLocation.length >= 3,
+    "Select an authorised holding location.",
+  );
+  await atomic(db, [
+    existing
+      ? q(
+          db,
+          "UPDATE uncollected_orders SET unavailable_at=?,holding_location=?,status='unavailable' WHERE order_id=?",
+          t,
+          holdingLocation,
+          o.id,
+        )
+      : q(
+          db,
+          "INSERT INTO uncollected_orders(order_id,batch_id,student_id,arrival_at,wait_minutes,unavailable_at,holding_location,status) VALUES(?,?,?,?,?,?,?,'unavailable')",
+          o.id,
+          o.batch_id,
+          o.student_id,
+          arrivalAt,
+          waitMinutes,
+          t,
+          holdingLocation,
+        ),
+    notifyStmt(
+      db,
+      o.student_id,
+      o.id,
+      `You were unavailable at the collection point. Order ${o.id} is held at ${holdingLocation} for late collection verification.`,
+      t,
+    ),
+  ]);
+  emitOrderEvent(
+    "student_unavailable",
+    { orderId: o.id, batchId: o.batch_id, status: o.status, eventTime: t },
+    { studentId: o.student_id, vendorId: o.vendor_id, partnerId: u.id },
+  );
+  return {
+    orderId: o.id,
+    status: "unavailable",
+    unavailableAt: t,
+    holdingLocation,
+  };
+}
+
+export async function resolveUncollectedOrder(
+  db: D1Database,
+  u: Row,
+  p: Row,
+) {
+  check(u.role === "admin", "Only college administration can resolve uncollected orders.", 403);
+  const orderId = str(p.order, 80);
+  const action = ["late_collect", "hold_expired_cancel", "forfeit"].includes(
+    String(p.action),
+  )
+    ? String(p.action)
+    : "";
+  check(action, "Choose a valid uncollected resolution action.");
+  const reason = str(p.reason, 200);
+  check(reason.length >= 5, "Enter a resolution reason (at least 5 characters).");
+  const o = await one(
+    db,
+    "SELECT o.*,b.partner_id FROM orders o JOIN batches b ON b.id=o.batch_id WHERE o.id=?",
+    orderId,
+  );
+  check(o, "Order not found.", 404);
+  const rec = await one(
+    db,
+    "SELECT * FROM uncollected_orders WHERE order_id=?",
+    o.id,
+  );
+  check(rec, "Uncollected meal record not found.", 404);
+  const t = now();
+  if (action === "late_collect") {
+    check(o.status === 6, "Order is no longer awaiting collection.", 409);
+    await atomic(db, [
+      ...transition(db, o.id, 6, 7, u.id, t),
+      q(db, "INSERT OR IGNORE INTO verifications VALUES(?,?,?)", o.id, u.id, t),
+      q(
+        db,
+        "UPDATE uncollected_orders SET status='collected',resolved_at=?,resolved_by=?,resolution_action='late_collect',resolution_note=? WHERE order_id=?",
+        t,
+        u.id,
+        reason,
+        o.id,
+      ),
+      notifyStmt(
+        db,
+        o.student_id,
+        o.id,
+        `Late collection verified for ${o.id}: ${reason}`,
+        t,
+      ),
+    ]);
+    emitOrderEvent(
+      "order_collected",
+      { orderId: o.id, batchId: o.batch_id, status: 7, eventTime: t },
+      { studentId: o.student_id, vendorId: o.vendor_id, partnerId: o.partner_id },
+    );
+    return { orderId: o.id, status: 7, resolution: "late_collect" };
+  }
+  await atomic(db, [
+    q(
+      db,
+      "UPDATE uncollected_orders SET status=?,resolved_at=?,resolved_by=?,resolution_action=?,resolution_note=? WHERE order_id=?",
+      action,
+      t,
+      u.id,
+      action,
+      reason,
+      o.id,
+    ),
+    q(
+      db,
+      "INSERT OR REPLACE INTO resolutions(order_id,action,reason,actor,at) VALUES(?,?,?,?,?)",
+      o.id,
+      action,
+      reason,
+      u.id,
+      t,
+    ),
+    notifyStmt(
+      db,
+      o.student_id,
+      o.id,
+      `Uncollected order ${o.id} resolved by administration (${action}): ${reason}`,
+      t,
+    ),
+  ]);
+  emitOrderEvent(
+    "uncollected_resolved",
+    { orderId: o.id, batchId: o.batch_id, status: o.status, eventTime: t },
+    { studentId: o.student_id, vendorId: o.vendor_id, partnerId: o.partner_id },
+  );
+  return { orderId: o.id, resolution: action, resolvedAt: t };
+}
+
+export const COMPLAINT_CATEGORIES = [
+  "Late delivery",
+  "Incorrect food",
+  "Missing items",
+  "Food quality",
+  "Payment problem",
+  "Refund problem",
+  "Other",
+] as const;
+
+export const COMPLAINT_STATUSES = [
+  "Submitted",
+  "Under review",
+  "Assigned",
+  "Resolved",
+  "Closed",
+] as const;
+
+export async function adminUpdateTicket(db: D1Database, u: Row, p: Row) {
+  check(
+    u.role === "admin",
+    "Only college administration can manage complaints.",
+    403,
+  );
+  const id = str(p.id, 80);
+  const ticket = await one(db, "SELECT * FROM tickets WHERE id=?", id);
+  check(ticket, "Complaint not found.", 404);
+  const status = str(p.status, 40) || String(ticket.status || "Under review");
+  check(
+    (COMPLAINT_STATUSES as readonly string[]).includes(status),
+    "Choose a valid complaint status.",
+  );
+  const assignedTo =
+    p.assignedTo !== undefined ? str(p.assignedTo, 80) : ticket.assigned_to;
+  const response =
+    p.response !== undefined ? str(p.response, 400) : ticket.response;
+  const resolutionNote =
+    p.resolutionNote !== undefined
+      ? str(p.resolutionNote, 400)
+      : ticket.resolution_note;
+  const t = now();
+  await atomic(db, [
+    q(
+      db,
+      "UPDATE tickets SET status=?,assigned_to=?,response=?,resolution_note=?,updated_at=? WHERE id=?",
+      status,
+      assignedTo || null,
+      response || null,
+      resolutionNote || null,
+      t,
+      id,
+    ),
+    notifyStmt(
+      db,
+      ticket.student_id,
+      ticket.order_id,
+      `Complaint ${id} updated to ${status}${response ? `: ${response}` : "."}`,
+      t,
+    ),
+  ]);
+  emitOrderEvent(
+    "ticket_updated",
+    { orderId: ticket.order_id, eventTime: t },
+    { studentId: ticket.student_id },
+  );
+  return {
+    id,
+    status,
+    assignedTo: assignedTo || null,
+    response: response || null,
+    resolutionNote: resolutionNote || null,
+    updatedAt: t,
   };
 }

@@ -1050,12 +1050,23 @@ async function ensureSchemaExtensions(db: D1Database) {
   for (const ddl of [
     "CREATE TABLE IF NOT EXISTS resolutions(order_id TEXT PRIMARY KEY REFERENCES orders(id),action TEXT NOT NULL,reason TEXT NOT NULL,actor TEXT NOT NULL REFERENCES users(id),at TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS simulated_payments(request_key TEXT PRIMARY KEY,student_id TEXT NOT NULL REFERENCES users(id),status TEXT NOT NULL,payment_ref TEXT NOT NULL,amount INTEGER NOT NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS stock_changes(id TEXT PRIMARY KEY,menu_id TEXT NOT NULL REFERENCES menu(id),vendor_id TEXT NOT NULL REFERENCES vendors(id),delta INTEGER NOT NULL,reason TEXT NOT NULL,actor TEXT NOT NULL REFERENCES users(id),at TEXT NOT NULL,undone_by TEXT)",
+    "CREATE TABLE IF NOT EXISTS delivery_delays(id TEXT PRIMARY KEY,batch_id TEXT NOT NULL REFERENCES batches(id),order_id TEXT,reason TEXT NOT NULL,notes TEXT,previous_eta_min INTEGER,updated_eta_min INTEGER,actor TEXT NOT NULL REFERENCES users(id),active INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL,resolved_at TEXT,resolved_by TEXT)",
+    "CREATE TABLE IF NOT EXISTS uncollected_orders(order_id TEXT PRIMARY KEY REFERENCES orders(id),batch_id TEXT NOT NULL REFERENCES batches(id),student_id TEXT NOT NULL REFERENCES users(id),arrival_at TEXT NOT NULL,wait_minutes INTEGER NOT NULL DEFAULT 10,reminder_sent_at TEXT,unavailable_at TEXT,holding_location TEXT,status TEXT NOT NULL DEFAULT 'waiting',resolved_at TEXT,resolved_by TEXT,resolution_action TEXT,resolution_note TEXT)",
   ]) {
     try {
       await statement(db, ddl).run();
     } catch {}
   }
   for (const [probe, alter] of [
+    ["SELECT staff_count FROM vendors LIMIT 1", "ALTER TABLE vendors ADD COLUMN staff_count INTEGER NOT NULL DEFAULT 3"],
+    ["SELECT parallel_capacity FROM vendors LIMIT 1", "ALTER TABLE vendors ADD COLUMN parallel_capacity INTEGER NOT NULL DEFAULT 6"],
+    ["SELECT packing_min FROM vendors LIMIT 1", "ALTER TABLE vendors ADD COLUMN packing_min INTEGER NOT NULL DEFAULT 4"],
+    ["SELECT paused_until FROM vendors LIMIT 1", "ALTER TABLE vendors ADD COLUMN paused_until TEXT"],
+    ["SELECT pause_reason FROM vendors LIMIT 1", "ALTER TABLE vendors ADD COLUMN pause_reason TEXT"],
+    ["SELECT direct_pickup FROM vendors LIMIT 1", "ALTER TABLE vendors ADD COLUMN direct_pickup INTEGER NOT NULL DEFAULT 1"],
+    ["SELECT paused_until FROM menu LIMIT 1", "ALTER TABLE menu ADD COLUMN paused_until TEXT"],
+    ["SELECT pause_reason FROM menu LIMIT 1", "ALTER TABLE menu ADD COLUMN pause_reason TEXT"],
     ["SELECT payment_ref FROM orders LIMIT 1", "ALTER TABLE orders ADD COLUMN payment_ref TEXT"],
     ["SELECT refund_ref FROM orders LIMIT 1", "ALTER TABLE orders ADD COLUMN refund_ref TEXT"],
     ["SELECT refund_requested_at FROM orders LIMIT 1", "ALTER TABLE orders ADD COLUMN refund_requested_at TEXT"],
@@ -1069,6 +1080,12 @@ async function ensureSchemaExtensions(db: D1Database) {
     ["SELECT packed_qty FROM lines LIMIT 1", "ALTER TABLE lines ADD COLUMN packed_qty INTEGER NOT NULL DEFAULT 0"],
     ["SELECT packed_at FROM packets LIMIT 1", "ALTER TABLE packets ADD COLUMN packed_at TEXT"],
     ["SELECT packed_by FROM packets LIMIT 1", "ALTER TABLE packets ADD COLUMN packed_by TEXT REFERENCES users(id)"],
+    ["SELECT category FROM tickets LIMIT 1", "ALTER TABLE tickets ADD COLUMN category TEXT NOT NULL DEFAULT 'Other'"],
+    ["SELECT status FROM tickets LIMIT 1", "ALTER TABLE tickets ADD COLUMN status TEXT NOT NULL DEFAULT 'Submitted'"],
+    ["SELECT assigned_to FROM tickets LIMIT 1", "ALTER TABLE tickets ADD COLUMN assigned_to TEXT"],
+    ["SELECT response FROM tickets LIMIT 1", "ALTER TABLE tickets ADD COLUMN response TEXT"],
+    ["SELECT resolution_note FROM tickets LIMIT 1", "ALTER TABLE tickets ADD COLUMN resolution_note TEXT"],
+    ["SELECT updated_at FROM tickets LIMIT 1", "ALTER TABLE tickets ADD COLUMN updated_at TEXT"],
   ]) {
     try {
       await one(db, probe);
@@ -1103,8 +1120,27 @@ export async function seed(db: D1Database) {
     ["evening", "4:15 PM – 5:00 PM", 975, 1020, 955],
   ])
     add("slots", "id label start_min end_min cutoff", a);
-  for (const v of vendors)
-    add("vendors", "id name kind location route capacity", v);
+  const kitchenSpecs: Record<string, [number, number, number]> = {
+    main: [5, 10, 4],
+    court: [4, 8, 4],
+    "outside-a": [2, 4, 3],
+    "outside-b": [2, 4, 3],
+    "eat-play-1": [3, 6, 4],
+    "eat-play-2": [3, 6, 4],
+    "krishna-cafeteria": [4, 8, 4],
+    "pencil-1": [3, 6, 4],
+    "pencil-2": [3, 6, 4],
+    aparna: [3, 7, 4],
+    kk: [3, 7, 4],
+  };
+  for (const v of vendors) {
+    const [staff, parallel, packing] = kitchenSpecs[String(v[0])] || [3, 6, 4];
+    add(
+      "vendors",
+      "id name kind location route capacity staff_count parallel_capacity packing_min",
+      [...v, staff, parallel, packing],
+    );
+  }
   function user(
     id: string,
     name: string,
