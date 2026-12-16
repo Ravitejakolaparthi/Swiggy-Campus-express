@@ -1584,10 +1584,16 @@ export async function dishStep(db: D1Database, u: Row, p: Row) {
   const menuId = str(p.menuId);
   check(menuId, "Select a dish to update.");
   const action =
-    p.action === "start" || p.action === "prepare" || p.action === "pack"
+    p.action === "start" ||
+    p.action === "prepare" ||
+    p.action === "pack" ||
+    p.action === "prepare_and_pack"
       ? p.action
       : "";
-  check(action, "Choose a valid preparation action (start, prepare, or pack).");
+  check(
+    action,
+    "Choose a valid preparation action (start, prepare, pack, or prepare_and_pack).",
+  );
   const todayStr = clock().day;
   const orderIds = Array.isArray(p.orders)
     ? [...new Set(p.orders.map((x: unknown) => str(x)).filter(Boolean))]
@@ -1653,6 +1659,18 @@ export async function dishStep(db: D1Database, u: Row, p: Row) {
         prepared += take;
         delta = take;
       }
+    } else if (action === "prepare_and_pack") {
+      const fromDone = Math.min(remaining, prepared);
+      const fromPrep = Math.min(remaining - fromDone, preparing);
+      const fromPend = Math.min(remaining - fromDone - fromPrep, pending);
+      const take = fromDone + fromPrep + fromPend;
+      if (take > 0) {
+        prepared -= fromDone;
+        preparing -= fromPrep;
+        pending -= fromPend;
+        packed += take;
+        delta = take;
+      }
     } else {
       const fromDone = Math.min(remaining, prepared);
       if (fromDone > 0) {
@@ -1684,7 +1702,7 @@ export async function dishStep(db: D1Database, u: Row, p: Row) {
         l.id,
       ),
     );
-    if (action === "pack") {
+    if (action === "pack" || action === "prepare_and_pack") {
       const unpacked = await all(
         db,
         "SELECT code FROM packets WHERE line_id=? AND packed_at IS NULL ORDER BY code LIMIT ?",

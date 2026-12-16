@@ -1586,7 +1586,7 @@ export function Kitchen() {
       {detail && (
         <Modal
           wide
-          title={`${detail.name} — ${detail.count} meals (${detail.orderCount} ${detail.orderCount === 1 ? "order" : "orders"})`}
+          title={`${detail.name} — ${detail.count} ${detail.count === 1 ? "meal" : "meals"} (${detail.orderCount} ${detail.orderCount === 1 ? "order" : "orders"})`}
           close={() => D(null)}
         >
           <p>
@@ -1627,7 +1627,11 @@ export function Kitchen() {
               partialQty && Number(partialQty) > 0
                 ? Number(partialQty)
                 : undefined;
-            const dishPayload = (action: "start" | "prepare" | "pack") => ({
+            const totalRemaining =
+              detail.fresh + detail.preparing + detail.prepared;
+            const dishPayload = (
+              action: "start" | "prepare" | "pack" | "prepare_and_pack",
+            ) => ({
               menuId: detail.id,
               action,
               orders: openOrderIds,
@@ -1649,6 +1653,21 @@ export function Kitchen() {
                     style={{ width: "84px" }}
                   />
                 </label>
+                {totalRemaining > 0 && (
+                  <button
+                    className="btn primary small"
+                    disabled={c.busy}
+                    onClick={() =>
+                      c.act(
+                        "canteen/dish-step",
+                        dishPayload("prepare_and_pack"),
+                        `Prepared & packed ${detail.name}.`,
+                      )
+                    }
+                  >
+                    Prepare &amp; pack ({qtyParam || totalRemaining})
+                  </button>
+                )}
                 {detail.fresh > 0 && (
                   <button
                     className="btn outline small"
@@ -1664,36 +1683,21 @@ export function Kitchen() {
                     Start preparing ({qtyParam || detail.fresh})
                   </button>
                 )}
-                {detail.fresh + detail.preparing > 0 && (
+                {detail.prepared > 0 && (
                   <button
                     className="btn outline small"
                     disabled={c.busy}
                     onClick={() =>
                       c.act(
                         "canteen/dish-step",
-                        dishPayload("prepare"),
-                        `Marked ${detail.name} prepared.`,
+                        dishPayload("pack"),
+                        `Packed ${detail.name} portions.`,
                       )
                     }
                   >
-                    Mark prepared ({qtyParam || detail.fresh + detail.preparing})
+                    Pack prepared ({qtyParam || detail.prepared})
                   </button>
                 )}
-                <button
-                  className="btn primary small"
-                  disabled={c.busy}
-                  onClick={() =>
-                    c.act(
-                      "canteen/dish-step",
-                      dishPayload("pack"),
-                      `Packed ${detail.name} portions.`,
-                    )
-                  }
-                >
-                  Pack portions (
-                  {qtyParam || detail.fresh + detail.preparing + detail.prepared}
-                  )
-                </button>
               </div>
             );
           })()}
@@ -1726,25 +1730,32 @@ export function Kitchen() {
                   </p>
                 )}
                 <div className="actions">
-                  {!linePacked && o.status < 2 && (
-                    <button
-                      className="btn primary small"
-                      disabled={c.busy}
-                      onClick={() =>
-                        c.act(
-                          "canteen/dish-step",
-                          {
-                            menuId: detail.id,
-                            action: "pack",
-                            orders: [o.id],
-                          },
-                          `Packed ${detail.name} for ${o.id}.`,
-                        )
-                      }
-                    >
-                      Pack {o.line.name}
-                    </button>
-                  )}
+                  {!linePacked && o.status < 2 && (() => {
+                    const needsPrep =
+                      Number(o.line.pending || 0) +
+                        Number(o.line.preparing || 0) >
+                      0;
+                    const rowAction = needsPrep ? "prepare_and_pack" : "pack";
+                    return (
+                      <button
+                        className="btn primary small"
+                        disabled={c.busy}
+                        onClick={() =>
+                          c.act(
+                            "canteen/dish-step",
+                            {
+                              menuId: detail.id,
+                              action: rowAction,
+                              orders: [o.id],
+                            },
+                            `${needsPrep ? "Prepared & packed" : "Packed"} ${detail.name} for ${o.id}.`,
+                          )
+                        }
+                      >
+                        {needsPrep ? "Prepare & pack" : "Pack"} {o.line.name}
+                      </button>
+                    );
+                  })()}
                   <button
                     className="btn outline small"
                     onClick={() => {
