@@ -1314,6 +1314,38 @@ test("Smart kitchen workload, Order Now, temporary pauses, stock undo, and deman
       assert.equal(readyIds.has(mZero.id), false);
       assert.equal(readyIds.has(mPartial.id), false);
       assert.equal(readyIds.has(mFull.id), true);
+
+      // 4. Single-click prepare_and_pack on one dish of mZero keeps order at status 1,
+      //    then prepare_and_pack on the second dish releases it to delivery (status 2).
+      await h.ok(
+        "canteen/dish-step",
+        "canteen",
+        {
+          menuId: "rice",
+          slot: "lunch",
+          date: "2026-12-21",
+          action: "prepare_and_pack",
+          orders: [mZero.id],
+        },
+        morningClock,
+      );
+      const dMid = await h.ok("delivery/overview", "delivery", null, morningClock);
+      assert.equal(dMid.orders.some((o) => o.id === mZero.id && o.status === 2), false);
+
+      await h.ok(
+        "canteen/dish-step",
+        "canteen",
+        {
+          menuId: "noodles",
+          slot: "lunch",
+          date: "2026-12-21",
+          action: "prepare_and_pack",
+          orders: [mZero.id],
+        },
+        morningClock,
+      );
+      const dAfter = await h.ok("delivery/overview", "delivery", null, morningClock);
+      assert.equal(dAfter.orders.some((o) => o.id === mZero.id && o.status === 2), true);
     },
   );
 });
