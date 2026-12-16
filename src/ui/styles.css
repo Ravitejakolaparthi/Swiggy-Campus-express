@@ -517,7 +517,6 @@ header {
 .food-title,
 .food-title > div,
 .filter-bar,
-.actions,
 .student-intro,
 .student-strip,
 .chat-head,
@@ -567,8 +566,31 @@ header {
 .suggestions {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 10px;
   flex-wrap: wrap;
+}
+.actions {
+  justify-content: flex-start;
+  margin-top: 14px;
+}
+.actions .text-btn {
+  padding: 8px 10px;
+  min-height: 38px;
+}
+.chips {
+  margin: 12px 0;
+}
+.filter-bar .chips {
+  margin: 0;
+}
+.dialog-inner > .btn.full,
+.dialog-inner form > .btn.full,
+.panel > .btn.full {
+  margin-top: 14px;
+}
+.ledger-line > .btn,
+.ledger-line > .pill {
+  flex-shrink: 0;
 }
 .chip,
 .tabs button,
@@ -591,6 +613,27 @@ header {
 .chip.on {
   background: #272822;
   color: white;
+}
+.chips.segmented {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.chips.segmented .chip {
+  width: 100%;
+  white-space: normal;
+  text-align: center;
+  min-height: 40px;
+  padding: 8px 10px;
+}
+.checkout-group {
+  margin: 14px 0;
+}
+.checkout-label {
+  display: block;
+  font-size: 0.87rem;
+  font-weight: 650;
+  margin-bottom: 6px;
 }
 .filter-button {
   margin-left: auto;
@@ -2289,7 +2332,8 @@ th {
 }
 @media (max-width: 359px) {
   .meal-grid,
-  .four-grid {
+  .four-grid,
+  .chips.segmented {
     grid-template-columns: 1fr;
   }
   .role-grid {
