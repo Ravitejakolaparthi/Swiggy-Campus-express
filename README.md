@@ -6,7 +6,7 @@ A working Food for Thought 2.0 competition concept for Aditya University. Campus
 
 ## Run locally
 
-Use Node.js 24 or later. From the `campus-express` directory run:
+Use Node.js 24 or later. From the project root run:
 
 ```sh
 npm ci
@@ -14,7 +14,23 @@ npm run build
 npm start
 ```
 
-Open [Campus Express on localhost](http://127.0.0.1:4173). For development, `npm run dev` rebuilds the app when source or assets change. Refresh your browser after a rebuild. `PORT` sets the local port. The local database lives in `.data/campus.sqlite` and seeds itself on the first API request. To start an independent demonstration with fresh balances, set `CAMPUS_DB` to a new file path before starting the server. Existing databases retain their records.
+Open [Campus Express on localhost](http://127.0.0.1:4173). For development, `npm run dev` rebuilds the app when source or assets change. Refresh your browser after a rebuild. `PORT` sets the local port. The local database lives in `.data/campus.sqlite` and seeds itself on the first API request. To start an independent demonstration with fresh balances, set `CAMPUS_DB` to a new file path before starting the server, or run `npm run demo:init` to generate an isolated demo database. Existing databases retain their records.
+
+## Deploy on Railway (Recommended)
+
+Deploying directly on [Railway](https://railway.com) runs both the frontend and backend in one fast Node.js service with no Render-to-Vercel proxy hop or free-tier sleep delays.
+
+1. Push your branch (or merge to `main`) on GitHub.
+2. In Railway, choose **New Project → Deploy from GitHub repo** and select this repository.
+3. Railway uses [`railway.json`](railway.json) to build (`npm ci --include=dev && npm run build`), start (`npm start`), and health-check (`/api/session`). The server automatically binds to `0.0.0.0` on Railway's `PORT` and respects `X-Forwarded-Proto`.
+4. **Database (choose one):**
+   - **Railway PostgreSQL (recommended):** Add a **PostgreSQL** service in the same Railway project and set `DATABASE_URL` to `${{Postgres.DATABASE_URL}}`.
+   - **Persistent SQLite Volume:** Attach a Railway Volume mounted at `/data` and set `CAMPUS_DB=/data/campus.sqlite` (no external database needed).
+5. **Optional environment variables:**
+   - `PUBLIC_ORIGIN` — your Railway HTTPS URL (e.g. `https://your-app.up.railway.app`, no trailing slash).
+   - `GEMINI_API_KEY` — enables Gemini-powered responses in the Campus Meal Assistant (falls back locally if unset).
+   - `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET` — stores uploaded menu photos in Cloudinary.
+6. Click **Generate Domain** under **Settings → Networking** and open `/api/session` to verify `{"user":null}`.
 
 ## Demo accounts
 
@@ -22,10 +38,8 @@ Choose **Log in** on the landing page. The role selector fills demo credentials.
 
 | Portal | Email | Access |
 |---|---|---|
-| Student | student@campus.demo | Aarav Rao, ₹500 opening balance |
-| Canteen manager | canteen@campus.demo | Campus Main Canteen |
-| Food Court manager | court@campus.demo | Food Court |
-| Outside restaurant managers | outside-a@campus.demo, outside-b@campus.demo | Their respective kitchens |
+| Student | student@campus.demo | Aarav Rao |
+| Canteen managers (11 kitchens) | canteen@campus.demo, court@campus.demo, outside-a@campus.demo, outside-b@campus.demo, eat-play-1@campus.demo, eat-play-2@campus.demo, krishna-cafeteria@campus.demo, pencil-1@campus.demo, pencil-2@campus.demo, aparna@campus.demo, kk@campus.demo | Their respective campus canteens |
 | Delivery partner | delivery@campus.demo | Assigned campus routes |
 | College administrator | admin@campus.demo | Aggregate campus operations |
 
@@ -33,14 +47,14 @@ The twenty seeded students use `student01@campus.demo` through `student20@campus
 
 ## Five-minute judge walkthrough
 
-1. Sign into the main canteen and open **Preparation**. The fresh database has 6 Fried Rice, 8 Veg Meals and 6 Noodles. Open a dish to see the individual orders. **Group by → Building** shows the same packets by destination.
-2. Sign into the student portal. Add one Fried Rice, open **View bag**, choose **Main Block** and confirm the ₹75 payment. This building starts with no seeded orders, making the new route easy to follow. The pass changes from ₹500 to ₹425. Open **Track & view code** and retain the student collection code for the final handover.
-3. Switch to **Canteen Manager**. Fried Rice now totals 7. Filter to Main Block, open the dish, select **Start preparing**, then **Mark ready for pickup**. Open **Packet labels & handoff** and retain the packet code. Each meal unit has its own printable QR label.
-4. Switch to **Delivery Partner** and open the Main Block route. Select **Verify packet** and enter the packet label code. Depart, mark the batch arrived, then notify students. The student dashboard now shows the ready notification.
-5. Select **Verify student code** and enter the student collection code. A scanner can enter the full QR value. Reusing the code after collection is rejected.
-6. Switch to **College Administrator**. Check the Main Block order total, completed orders, active batches and historical graphs. Return to the student’s order history to see the completed timeline and payment.
+1. Sign into **Ball Canteen 1** (`canteen@campus.demo`) and open **Preparation**. Open a dish to see individual orders, or use **Group by → Building** to view packets by destination.
+2. Sign into the **Student** portal (`student@campus.demo`). Add a dish (or buy/recharge **Campus Food Pass** — Pay ₹1,000 → Get ₹1,200 on first purchase), open **View bag**, choose a Bhavan, lunch slot (or **Order Now** during an active break), and confirm payment. Open **Track & view code** to retain the student collection code.
+3. Switch to **Canteen Manager**. Open the dish and click **Prepare & pack** (or pack individual packets under **Labels & checklist**). An order moves to **Pickup & handoff** only once all dishes and packets are packed.
+4. Switch to **Delivery Partner** and open the building route. Scan/verify the packet QR codes, confirm pickup, depart, mark the batch arrived, and notify students.
+5. Verify the student's collection code to complete handover. Reusing the code after collection is rejected.
+6. Switch to **College Administrator**. Check **Needs attention**, 11-canteen monitoring, collection point capacity, active routes, and analytics.
 
-For a cancellation demonstration, place another order and cancel before the kitchen starts preparing. The refund, stock and grouped counts update together. **Change order** lets a student revise a confirmed order, with the original payment refunded and the replacement charged in one transaction. Use separate browser profiles to watch different roles simultaneously. Ordinary tabs share a session cookie.
+For a cancellation demonstration, place an order and cancel before preparation starts. The refund, stock restoration, and grouped counts update together. **Modify order** lets a student safely revise a confirmed unprepared order in one transaction. Use separate browser profiles to watch different roles simultaneously. Ordinary tabs share a session cookie.
 
 ## Operations
 

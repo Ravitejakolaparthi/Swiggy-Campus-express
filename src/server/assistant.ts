@@ -430,7 +430,12 @@ async function modelIntent(
       dish: { type: "string" },
       vendor: { type: "string" },
       category: { type: "string" },
-      building: { type: "string", enum: options.buildings },
+      building: {
+        type: "string",
+        enum: options.buildings.map((b: Row) =>
+          typeof b === "string" ? b : b.id,
+        ),
+      },
       slot: { type: "string", enum: options.slots },
       pass: { type: "boolean" },
       before: {
@@ -520,7 +525,9 @@ async function modelIntent(
         ? x.vendor
         : defaults.vendor,
       category: str(x.category, 40) || defaults.category,
-      building: options.buildings.includes(x.building)
+      building: options.buildings.some(
+        (b: Row) => (typeof b === "string" ? b : b.id) === x.building,
+      )
         ? x.building
         : defaults.building,
       slot: options.slots.includes(x.slot) ? x.slot : defaults.slot,
@@ -810,9 +817,31 @@ export async function recommend(env: Env, u: Row, p: Row) {
           initial.topic === "clarify" && previous.topic === "menu"
             ? [last]
             : [],
-        buildings: c.buildings.map((b) => b.id),
+        buildings: c.buildings.map((b) => ({ id: b.id, name: b.name })),
         slots: c.slots.map((s) => s.id),
-        vendors: c.vendors.map((v) => ({ id: v.id, name: v.name })),
+        openSlots: c.slots
+          .filter((s) => !s.expired)
+          .map((s) => ({ id: s.id, label: s.label })),
+        vendors: c.vendors.map((v) => ({
+          id: v.id,
+          name: v.name,
+          workload: v.workload?.status || "NORMAL",
+          paused: Boolean(v.workload?.paused),
+        })),
+        categories: [...new Set(c.menu.map((m) => String(m.category)))],
+        availableDishes: c.menu
+          .filter((m) => m.enabled && m.stock > 0 && !m.paused)
+          .slice(0, 60)
+          .map((m) => ({
+            name: m.name,
+            vendor: m.vendor_id,
+            category: m.category,
+            price: m.price,
+            veg: m.veg ? "veg" : "nonveg",
+            prep: m.prep,
+          })),
+        campusPassOffers:
+          "First pass Pay 1000 Get 1200; Recharge 500->525, 1000->1100; 5 cashback per Masala Dosa",
       });
   const intent = llm || initial;
   if (direct) {

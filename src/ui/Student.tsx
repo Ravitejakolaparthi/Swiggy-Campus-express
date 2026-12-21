@@ -1162,6 +1162,7 @@ export function Orders() {
     [support, U] = useState<string | null>(null),
     [reportCat, RC] = useState("Late delivery"),
     [report, R] = useState(""),
+    [reportErr, RE] = useState(""),
     [cancel, C] = useState<string | null>(null),
     [cancelReason, CR] = useState(""),
     [reorderReview, RR] = useState<Data | null>(null);
@@ -1311,6 +1312,7 @@ export function Orders() {
               onClick={() => {
                 U(o.id);
                 R("");
+                RE("");
               }}
             >
               Report issue
@@ -1647,8 +1649,16 @@ export function Orders() {
         </Modal>
       )}
       {support && (
-        <Modal title="Report an order issue" close={() => U(null)}>
-          <p>{support}</p>
+        <Modal
+          title="Report an order issue"
+          close={() => {
+            U(null);
+            RE("");
+          }}
+        >
+          <p>
+            Order <b className="ref">{support}</b>
+          </p>
           <label>
             Complaint category
             <select
@@ -1674,18 +1684,33 @@ export function Orders() {
             Describe the issue
             <textarea
               value={report}
-              onChange={(e) => R(e.target.value)}
+              onChange={(e) => {
+                R(e.target.value);
+                if (reportErr) RE("");
+              }}
+              placeholder="Describe what went wrong (at least 4 characters)..."
               maxLength={500}
             />
           </label>
+          {reportErr && <p className="error">{reportErr}</p>}
           <button
+            type="button"
             className="btn primary"
-            disabled={c.busy || report.trim().length < 4}
+            disabled={c.busy}
             onClick={async () => {
+              if (report.trim().length < 4) {
+                RE("Please describe the issue in at least 4 characters.");
+                return;
+              }
+              RE("");
               if (
                 await c.act(
                   "student/support",
-                  { order: support, category: reportCat, message: report },
+                  {
+                    order: support,
+                    category: reportCat,
+                    message: report.trim(),
+                  },
                   "Complaint submitted for review.",
                 )
               ) {
@@ -1694,7 +1719,7 @@ export function Orders() {
               }
             }}
           >
-            Submit complaint
+            {c.busy ? "Submitting…" : "Submit complaint"}
           </button>
         </Modal>
       )}
