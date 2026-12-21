@@ -300,7 +300,7 @@ function App() {
     } else if (
       user &&
       ((staff.includes(page) && page !== user.role) ||
-        (staff.includes(user.role) && !["how", user.role].includes(page)))
+        (staff.includes(user.role) && page !== user.role))
     )
       navigate(defaultRoute(user.role));
     else if (!["home", "menu", "how", ...staff, ...personal].includes(page))

@@ -55,10 +55,7 @@ export function Header() {
   const [account, setAccount] = useState(false);
   const staff = c.user && c.user.role !== "student";
   const links = staff
-    ? [
-        [c.user!.role, "Workspace"],
-        ["how", "How it works"],
-      ]
+    ? [[c.user!.role, "Workspace"]]
     : [
         ["home", "Discover"],
         ["pass", "Campus Pass"],

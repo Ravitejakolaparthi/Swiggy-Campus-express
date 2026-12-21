@@ -491,7 +491,6 @@ export function Kitchen() {
           "Payments",
           "Past orders",
           "Menu management",
-          "Canteen assistant",
         ].map((k) => (
           <button
             key={k}
@@ -1474,113 +1473,6 @@ export function Kitchen() {
               ))}
             </div>
           )}
-        </>
-      )}
-      {tab === "Canteen assistant" && (
-        <>
-          <div className="panel">
-            <div className="eyebrow">
-              <ClipboardList size={16} /> CONFIRMED ORDERS
-            </div>
-            <h2>Current preparation quantities</h2>
-            {confirmed.map((d: Data) => (
-              <div className="ledger-line" key={d.id}>
-                <b>{d.name}</b>
-                <span>
-                  {Object.entries(d.buildings)
-                    .map(([k, v]) => k + " × " + v)
-                    .join(" · ")}
-                </span>
-                <strong>
-                  {d.orderCount ?? d.orders?.length ?? 0} orders · {d.quantity}{" "}
-                  meals
-                </strong>
-              </div>
-            ))}
-            {!confirmed.length && <p>No active orders.</p>}
-            <button className="text-btn" onClick={() => T("Preparation")}>
-              Open preparation lists
-            </button>
-          </div>
-          <div className="panel predictions">
-            <div className="eyebrow">
-              <Sparkles size={16} /> AI DEMAND PREDICTIONS
-            </div>
-            <h2>Estimated additional demand</h2>
-            <p>
-              Local estimates use average daily quantities from completed
-              historical service days, less meals already booked for the
-              selected date.
-            </p>
-            <label>
-              Forecast date
-              <select
-                value={day === "active" ? c.catalog.slots[1].date : day}
-                onChange={(e) => Y(e.target.value)}
-              >
-                {[
-                  ...new Set<string>([
-                    c.catalog.today,
-                    c.catalog.slots[1].date,
-                    ...all.map((o) => o.service_date),
-                  ]),
-                ]
-                  .sort()
-                  .reverse()
-                  .map((date) => (
-                    <option key={date}>{date}</option>
-                  ))}
-              </select>
-            </label>
-            {mine.map((m: Data) => {
-              const forecast = c.overview.forecasts.find(
-                (f: Data) => f.menu_id === m.id,
-              );
-              const booked = all
-                .filter(
-                  (o) =>
-                    o.status >= 0 &&
-                    o.service_date ===
-                      (day === "active" ? c.catalog.slots[1].date : day),
-                )
-                .reduce(
-                  (n, o) =>
-                    n +
-                    o.lines
-                      .filter((l: Data) => l.menu_id === m.id)
-                      .reduce((a: number, l: Data) => a + l.qty, 0),
-                  0,
-                );
-              const est = forecast
-                ? Math.max(0, Math.round(forecast.typical - booked))
-                : null;
-              return (
-                <div className="ledger-line" key={m.id}>
-                  <div>
-                    <b>{m.name}</b>
-                    <small>
-                      {forecast
-                        ? `Avg ${forecast.typical}/day (${forecast.days} days) · Booked ${booked} · Unreserved stock ${m.stock}`
-                        : `Booked ${booked} · Stock ${m.stock} · No completed history`}
-                    </small>
-                  </div>
-                  <b>
-                    {est === null
-                      ? "Insufficient history"
-                      : `${est} additional · ${Math.max(0, est - m.stock) > 0 ? `${Math.max(0, est - m.stock)} shortage` : "Stock OK"}`}
-                  </b>
-                  {(m.stock < 8 || (est !== null && est >= m.stock)) && (
-                    <span className="pill orange">
-                      Stock risk · {m.stock} left
-                    </span>
-                  )}
-                </div>
-              );
-            })}
-            <button className="text-btn" onClick={() => T("Menu management")}>
-              Adjust stock
-            </button>
-          </div>
         </>
       )}
       {detail && (

@@ -84,9 +84,15 @@ const ASSETS = {
       if (path.extname(dest)) return new Response(null, { status: 404 });
       dest = path.join(base, "index.html");
     }
+    const isHtml = dest.endsWith(".html");
     return new Response(readFileSync(dest), {
       headers: {
         "content-type": types[path.extname(dest)] || "application/octet-stream",
+        "cache-control": isHtml
+          ? "no-cache"
+          : dest.includes(`${path.sep}assets${path.sep}`)
+            ? "public, max-age=31536000, immutable"
+            : "public, max-age=3600",
       },
     });
   },
@@ -104,10 +110,13 @@ const server = createServer(async (req, res) => {
       }
       chunks.push(c);
     }
+    const proto = String(req.headers["x-forwarded-proto"] || "http")
+      .split(",")[0]
+      .trim();
     const url =
       (process.env.PUBLIC_ORIGIN
         ? new URL(process.env.PUBLIC_ORIGIN).origin
-        : "http://" + req.headers.host) + req.url;
+        : `${proto}://${req.headers.host}`) + req.url;
     const r = await app.fetch(
       new Request(url, {
         method: req.method,
@@ -129,7 +138,10 @@ const server = createServer(async (req, res) => {
 });
 server.listen(
   Number(process.env.PORT || 4173),
-  process.env.HOST || "127.0.0.1",
+  process.env.HOST ||
+    (process.env.PORT || process.env.RAILWAY_ENVIRONMENT
+      ? "0.0.0.0"
+      : "127.0.0.1"),
   () =>
     console.log(
       `Swiggy Campus Express listening on ${server.address().address}:${server.address().port} (${process.env.RENDER_GIT_COMMIT?.slice(0, 7) || "local"})`,

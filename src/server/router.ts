@@ -180,18 +180,30 @@ export async function api(req: Request, env: Env) {
       check(ord, "Order unavailable.", 404);
       const tid = uid("S");
       const t = now();
-      await q(
-        db,
-        "INSERT INTO tickets(id,order_id,student_id,message,created_at,category,status,updated_at) VALUES(?,?,?,?,?,?,?,?)",
-        tid,
-        ord.id,
-        u.id,
-        str(p.message, 500),
-        t,
-        cat,
-        "Submitted",
-        t,
-      ).run();
+      try {
+        await q(
+          db,
+          "INSERT INTO tickets(id,order_id,student_id,message,created_at,category,status,updated_at) VALUES(?,?,?,?,?,?,?,?)",
+          tid,
+          ord.id,
+          u.id,
+          str(p.message, 500),
+          t,
+          cat,
+          "Submitted",
+          t,
+        ).run();
+      } catch {
+        await q(
+          db,
+          "INSERT INTO tickets(id,order_id,student_id,message,created_at) VALUES(?,?,?,?,?)",
+          tid,
+          ord.id,
+          u.id,
+          str(p.message, 500),
+          t,
+        ).run();
+      }
       broadcast("sync", {
         kind: "ticket_submitted",
         orderId: ord.id,
