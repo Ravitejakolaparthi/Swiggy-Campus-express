@@ -136,12 +136,16 @@ const server = createServer(async (req, res) => {
     res.end("Request failed");
   }
 });
+const rawHost = process.env.HOST?.trim();
+const listenHost =
+  rawHost && rawHost !== "[::]"
+    ? rawHost.replace(/^\[(.*)\]$/, "$1")
+    : process.env.PORT || process.env.RAILWAY_ENVIRONMENT
+      ? "0.0.0.0"
+      : "127.0.0.1";
 server.listen(
   Number(process.env.PORT || 4173),
-  process.env.HOST ||
-    (process.env.PORT || process.env.RAILWAY_ENVIRONMENT
-      ? "0.0.0.0"
-      : "127.0.0.1"),
+  listenHost,
   () =>
     console.log(
       `Swiggy Campus Express listening on ${server.address().address}:${server.address().port} (${process.env.RENDER_GIT_COMMIT?.slice(0, 7) || "local"})`,
