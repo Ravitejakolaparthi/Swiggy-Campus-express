@@ -4,7 +4,7 @@
 
 A working Food for Thought 2.0 competition concept for Aditya University. Campus orders, balances, kitchen preparation, delivery packets and college statistics share a relational database. Payments, campus vendors and student accounts are simulated.
 
-**Live demo (Railway):** https://campus-express-api-production-fadcfbb1.up.railway.app
+**Live demo (Railway):** https://swiggy-campus-express.up.railway.app
 
 ## Run locally
 
