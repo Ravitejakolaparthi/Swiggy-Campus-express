@@ -113,10 +113,18 @@ const server = createServer(async (req, res) => {
     const proto = String(req.headers["x-forwarded-proto"] || "http")
       .split(",")[0]
       .trim();
+    const host = String(
+      req.headers["x-forwarded-host"] || req.headers.host || "",
+    )
+      .split(",")[0]
+      .trim();
     const url =
       (process.env.PUBLIC_ORIGIN
         ? new URL(process.env.PUBLIC_ORIGIN).origin
-        : `${proto}://${req.headers.host}`) + req.url;
+        : process.env.RAILWAY_PUBLIC_DOMAIN &&
+            host === process.env.RAILWAY_PUBLIC_DOMAIN
+          ? `https://${process.env.RAILWAY_PUBLIC_DOMAIN}`
+          : `${proto}://${host}`) + req.url;
     const r = await app.fetch(
       new Request(url, {
         method: req.method,
