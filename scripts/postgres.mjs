@@ -66,6 +66,22 @@ export function adapter(query, transaction) {
 }
 export async function connect(connectionString) {
   const url = new URL(connectionString);
+  const sslMode = url.searchParams.get("sslmode");
+  const isInternal =
+    url.hostname.endsWith(".railway.internal") ||
+    url.hostname === "localhost" ||
+    url.hostname === "127.0.0.1";
+  const ssl =
+    isInternal || sslMode === "disable"
+      ? false
+      : process.env.DB_CA
+        ? {
+            rejectUnauthorized: true,
+            ca: process.env.DB_CA.replaceAll("\\n", "\n"),
+          }
+        : url.hostname.endsWith(".rlwy.net") || sslMode === "no-verify"
+          ? { rejectUnauthorized: false }
+          : { rejectUnauthorized: true };
   url.search = "";
   pg.types.setTypeParser(20, Number);
   pg.types.setTypeParser(1700, Number);
@@ -73,12 +89,7 @@ export async function connect(connectionString) {
     connectionString: url.href,
     max: 4,
     connectionTimeoutMillis: 12000,
-    ssl: {
-      rejectUnauthorized: true,
-      ...(process.env.DB_CA
-        ? { ca: process.env.DB_CA.replaceAll("\\n", "\n") }
-        : {}),
-    },
+    ssl,
     onConnect: (client) => client.query("SET search_path TO campus,pg_catalog"),
   });
   pool.on("error", (err) =>
